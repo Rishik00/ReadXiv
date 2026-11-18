@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en" class="snap"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>01 Wheel · ReadXiv</title>
+<link rel="stylesheet" href="v4.css">
+<style>
+  main { transition: opacity var(--slow), filter var(--slow); }
+  body.searching main { opacity: .25; filter: blur(4px); }
+
+  .find { text-align: center; align-content: center; }
+  .find h1 { max-width: 980px; margin: 18px auto 0; font: 430 clamp(44px, 6vw, 82px)/1.03 var(--serif); letter-spacing: -.05em; }
+  .slot { height: 64px; margin: 46px auto 0; }
+
+  /* Bar: a serif line under the greeting that becomes a pill when docked. */
+  .dock { position: fixed; z-index: 30; left: 50%; top: 0; width: min(680px, calc(100vw - 48px)); transform: translateX(-50%); transition: width 520ms var(--ease); }
+  body.gliding .dock { transition: top 520ms var(--ease), width 520ms var(--ease); }
+  .dock .cmp-field { padding: 14px 4px; border-bottom: 1px solid var(--line3); transition: padding 520ms var(--ease), border-color var(--fast), border-radius 520ms var(--ease), background 520ms; }
+  .dock .cmp-field:focus-within { border-color: var(--ink); }
+  .dock .cmp-input { font: 400 24px var(--serif); letter-spacing: -.01em; }
+  .dock .cmp-area { font: 14px/1.7 var(--mono); }
+  .dock .cmp-mode { width: 38px; }
+  .dock .cmp-out { position: absolute; left: 0; right: 0; top: calc(100% + 12px); padding: 6px; border: 1px solid var(--line2); border-radius: 16px; background: #0b0b0bf2; backdrop-filter: blur(16px); box-shadow: 0 30px 80px #000; }
+  body.docked .dock { width: min(460px, calc(100vw - 360px)); }
+  body.docked .dock .cmp-field { padding: 8px 18px; border: 1px solid var(--line2); border-radius: 999px; background: #0a0a0ad9; backdrop-filter: blur(10px); }
+  body.docked .dock .cmp-input { font-size: 16px; }
+  body.docked .dock[data-active="true"] { width: min(640px, calc(100vw - 48px)); }
+  body.docked .dock .cmp[data-mode="add"] .cmp-field { border-radius: 16px; }
+
+  /* Desk */
+  .contour { display: block; width: 100%; height: 44px; margin-top: 26px; }
+  .contour-key { margin-top: 8px; display: flex; justify-content: space-between; font: 12px var(--mono); color: var(--faint); }
+  .desk { position: relative; width: min(1180px, 100%); display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: clamp(40px, 7vw, 110px); align-items: center; }
+  .hero h2 { margin-top: 18px; font: 430 clamp(30px, 3.2vw, 44px)/1.08 var(--serif); letter-spacing: -.035em; }
+  .hero .authors { margin-top: 12px; font: 13px var(--mono); color: var(--muted); }
+  .folio { margin-top: 34px; display: flex; align-items: baseline; gap: 12px; }
+  .folio strong { font: 350 104px/.8 var(--serif); letter-spacing: -.06em; }
+  .folio span { font: 300 26px var(--serif); color: var(--muted); }
+  .hero .progress { margin-top: 20px; }
+  .tally { margin-top: 22px; display: flex; flex-wrap: wrap; gap: 6px 18px; font: 13px var(--mono); color: var(--muted); }
+  .tally b { color: var(--ink); font-weight: 500; }
+
+  /* The wheel: the selected paper sits in the lens, neighbours recede. */
+  .wheel-head { display: flex; justify-content: space-between; align-items: center; }
+  .wheel { position: relative; height: 420px; margin-top: 8px; overflow: hidden; mask-image: linear-gradient(transparent, #000 24%, #000 76%, transparent); }
+  .lens { position: absolute; left: 0; right: 0; top: calc(50% - 34px); height: 78px; border-top: 1px solid var(--line2); border-bottom: 1px solid var(--line2); pointer-events: none; }
+  .spoke { position: absolute; left: 0; right: 0; top: calc(50% - 16px); height: 32px; display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 10px; align-items: center; transform-origin: 0 50%; cursor: pointer; transition: transform 460ms var(--ease), opacity 460ms var(--ease); }
+  .spoke .n { font: 12px var(--mono); color: var(--faint); }
+  .spoke .t { font: 440 26px/32px var(--serif); letter-spacing: -.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .spoke .m { position: absolute; left: 44px; right: 0; top: 36px; font: 12px var(--mono); color: var(--muted); opacity: 0; transition: opacity var(--fast); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .spoke[aria-current="true"] .m { opacity: 1; }
+  .spoke[aria-current="true"] .n { color: var(--ink); }
+</style></head>
+<body>
+<div class="dock" data-dock><div data-cmp></div></div>
+<nav class="rail" aria-label="Scenes"><span data-rail="0">Find</span><span data-rail="1">Desk</span></nav>
+
+<main>
+  <section class="scene find" data-scene>
+    <div>
+      <p class="label" data-date></p>
+      <h1 data-greeting></h1>
+      <div class="slot" data-slot aria-hidden="true"></div>
+    </div>
+    <p class="cue"><kbd>↓</kbd> your desk</p>
+  </section>
+
+  <section class="scene desk-scene" data-scene>
+    <div class="desk">
+      <article class="hero">
+        <p class="label">Continue reading · <kbd>R</kbd></p>
+        <h2 data-title></h2>
+        <p class="authors" data-authors></p>
+        <div class="folio"><strong data-page></strong><span>/ <span data-pages></span></span></div>
+        <div class="progress"><i data-bar></i></div>
+        <p class="tally" data-tally></p>
+        <svg class="contour" data-chart aria-label="Papers opened per day, last 30 days"></svg>
+        <div class="contour-key"><span>papers opened · last 30 days</span><span><span data-opened></span> this week</span></div>
+      </article>
+      <div>
+        <div class="wheel-head"><p class="label">Important · <span data-count></span></p><span class="label"><kbd>J</kbd> <kbd>K</kbd> turn · <kbd>⏎</kbd> open</span></div>
+        <div class="wheel" data-wheel><div class="lens" aria-hidden="true"></div></div>
+      </div>
+    </div>
+  </section>
+</main>
+<script src="v4.js"></script>
+<script>
+  const { $, $$, esc, current, important, stats } = RX
+  RX.chrome('01-wheel.html')
+  $('[data-date]').textContent = RX.dateline()
+  $('[data-greeting]').innerHTML = RX.greeting()
+  $('[data-title]').textContent = current.title
+  $('[data-authors]').textContent = current.authors
+  $('[data-page]').textContent = current.page
+  $('[data-pages]').textContent = current.pages
+  $('[data-bar]').style.width = `${RX.pct(current)}%`
+  $('[data-count]').textContent = important.length
+  $('[data-opened]').textContent = stats.opened7
+  $('[data-tally]').innerHTML = `<span><b>${stats.hours}h</b> read, ${stats.week} this week</span><span><b>${stats.streak}-day</b> streak, best ${stats.best}</span><span><b>${stats.active}</b> active days</span>`
+  RX.chart($('[data-chart]'), { height: 44 })
+
+  const wheel = $('[data-wheel]')
+  wheel.insertAdjacentHTML('beforeend', important.map((p, i) => `<div class="spoke" data-i="${i}"><span class="n">${String(i + 1).padStart(2, '0')}</span><span class="t">${esc(p.title)}</span><span class="m">${RX.where(p)} · opened ${RX.ago(p.days)}</span></div>`).join(''))
+  let sel = 0
+  function turn(index) {
+    const n = important.length
+    sel = (index + n) % n
+    $$('.spoke', wheel).forEach(node => {
+      // The wheel wraps, so the lens always has papers above and below it.
+      const d = ((+node.dataset.i - sel + n + Math.floor(n / 2)) % n) - Math.floor(n / 2)
+      const a = Math.abs(d)
+      // Rows are 60px apart; rows below the lens drop an extra 22px to clear the selected paper's meta line.
+      node.style.transform = `translateY(${d * 60 + (d > 0 ? 22 : 0)}px) scale(${1 - Math.min(a, 3) * 0.1})`
+      node.style.opacity = a > 3 ? 0 : [1, .45, .2, .08][a]
+      node.setAttribute('aria-current', String(!a))
+    })
+  }
+  turn(0)
+  let wheelLock = 0
+  wheel.addEventListener('wheel', event => {
+    event.preventDefault()
+    if (Date.now() - wheelLock < 140) return
+    wheelLock = Date.now()
+    turn(sel + Math.sign(event.deltaY))
+  }, { passive: false })
+  wheel.addEventListener('click', event => { const spoke = event.target.closest('.spoke'); if (spoke) { +spoke.dataset.i === sel ? RX.open(important[sel]) : turn(+spoke.dataset.i) } })
+  $('.hero').addEventListener('click', () => RX.open(current))
+
+  RX.composer($('[data-cmp]'), { onState: s => { document.body.classList.toggle('searching', s.filled); $('[data-dock]').dataset.active = String(s.focused || s.filled) } })
+  RX.dock($('[data-dock]'), $('[data-slot]'))
+  const stage = RX.scenes()
+  const toDesk = fn => () => { if (stage.index !== 1) stage.go(1); fn() }
+  RX.keys({
+    ArrowDown: () => stage.go(stage.index + 1), ' ': () => stage.go(stage.index + 1),
+    ArrowUp: () => stage.go(stage.index - 1),
+    j: toDesk(() => turn(sel + 1)), k: toDesk(() => turn(sel - 1)),
+    Enter: () => stage.index === 1 ? RX.open(important[sel]) : false,
+    r: () => RX.open(current),
+    Escape: () => stage.go(0),
+  }, [['Resume where you left off', ['R']], ['Turn the wheel', ['J', 'K']], ['Open the paper in the lens', ['⏎']], ['Next / previous scene', ['↓', '↑']]])
+</script>
+</body></html>

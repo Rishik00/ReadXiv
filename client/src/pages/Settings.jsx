@@ -6,6 +6,7 @@ import { Input } from '../components/ui/input'
 import { PageHeader, PageShell } from '../components/ui/page-shell'
 import { Select } from '../components/ui/select'
 import { SettingRow } from '../components/ui/setting-row'
+import { DEFAULT_READER_SLOTS, MAX_READER_SLOTS } from '../lib/readerSlots'
 
 function useBackup() {
   const [status, setStatus] = useState(null)
@@ -234,11 +235,6 @@ export default function Settings({ settings, setSettings, setPage, addToast }) {
     { id: 'fraunces', name: 'Fraunces' },
   ]
 
-  const layouts = [
-    { id: 'list', name: 'List View' },
-    { id: 'split', name: 'Split View' },
-  ]
-
   const pdfZoomOptions = [
     { id: 'actual', name: '100% (Actual size)' },
     { id: 'page-width', name: 'Page width' },
@@ -246,15 +242,113 @@ export default function Settings({ settings, setSettings, setPage, addToast }) {
     { id: 'auto', name: 'Auto' },
   ]
 
-  const readerViewOptions = [
-    { id: 'split', name: 'Split view' },
-    { id: 'pdf', name: 'PDF only' },
-    { id: 'notes', name: 'Notes only' },
-  ]
 
   return (
     <PageShell width="medium">
       <PageHeader title="Settings" description="Tune your note-taking experience." />
+
+      {/* Reading and look: the settings you change most, so they come first. Changes apply at once. */}
+      <Card className="mb-8 p-8">
+        <h2 className="text-large font-semibold text-foreground mb-6">Reading and look</h2>
+        <div className="space-y-8">
+          <div className="space-y-4">
+            <SettingRow title="Color scheme" description="Colors used across the app">
+              <Select
+                value={settings.theme || 'monochrome'}
+                onChange={(e) => setSettings((prev) => ({ ...prev, theme: e.target.value }))}
+                variant="strong"
+                className="w-40 shrink-0"
+              >
+                {themes.map((theme) => (
+                  <option key={theme.id} value={theme.id}>
+                    {theme.name}
+                  </option>
+                ))}
+              </Select>
+            </SettingRow>
+
+            <SettingRow title="Global font" description="Typeface used across the application">
+              <Select
+                aria-label="Global font"
+                value={settings.fontFamily || 'dm-sans'}
+                onChange={(event) => setSettings((prev) => ({ ...prev, fontFamily: event.target.value }))}
+                variant="strong"
+                className="w-52 shrink-0"
+              >
+                {fonts.map((font) => (
+                  <option key={font.id} value={font.id}>
+                    {font.name}
+                  </option>
+                ))}
+              </Select>
+            </SettingRow>
+
+            <SettingRow title="Notes font" description="Typeface used while writing and reading notes">
+              <Select
+                aria-label="Notes font"
+                value={settings.notesFontFamily || 'current'}
+                onChange={(event) => setSettings((prev) => ({ ...prev, notesFontFamily: event.target.value }))}
+                variant="strong"
+                className="w-52 shrink-0"
+              >
+                <option value="current">Current (default)</option>
+                <option value="source-sans-3">Source Sans 3</option>
+                <option value="atkinson-hyperlegible">Atkinson Hyperlegible</option>
+              </Select>
+            </SettingRow>
+
+            <SettingRow title="Default PDF zoom" description="Controls the initial PDF scale and Ctrl+0 reset">
+              <Select
+                value={settings.defaultPdfZoom || 'actual'}
+                onChange={(e) => setSettings((prev) => ({ ...prev, defaultPdfZoom: e.target.value }))}
+                variant="strong"
+                className="w-44 shrink-0"
+              >
+                {pdfZoomOptions.map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {option.name}
+                  </option>
+                ))}
+              </Select>
+            </SettingRow>
+
+            <SettingRow
+              title="Reader slots"
+              description="How many papers Ctrl+1…9 can switch between in the reader: your important papers, or the collection you opened from. Done papers drop out. Fewer is calmer."
+            >
+              <Select
+                value={String(settings.readerSlots ?? DEFAULT_READER_SLOTS)}
+                onChange={(e) => setSettings((prev) => ({ ...prev, readerSlots: Number(e.target.value) }))}
+                variant="strong"
+                className="w-40 shrink-0"
+              >
+                {Array.from({ length: MAX_READER_SLOTS + 1 }, (_, count) => (
+                  <option key={count} value={count}>
+                    {count === 0 ? 'Off' : `${count} paper${count === 1 ? '' : 's'}`}
+                  </option>
+                ))}
+              </Select>
+            </SettingRow>
+
+            <SettingRow
+              as="label"
+              title="Continuous PDF scrolling"
+              description="Scroll through pages as one document"
+              className="cursor-pointer"
+            >
+              <input
+                type="checkbox"
+                className="w-5 h-5 accent-secondary cursor-pointer"
+                checked={settings.continuousScroll}
+                onChange={(e) =>
+                  setSettings((prev) => ({ ...prev, continuousScroll: e.target.checked }))
+                }
+              />
+            </SettingRow>
+
+          </div>
+        </div>
+      </Card>
 
       <Card className="mb-8 p-8">
         <h2 className="text-large font-semibold text-foreground mb-1">Backup</h2>
@@ -304,7 +398,7 @@ export default function Settings({ settings, setSettings, setPage, addToast }) {
           </div>
 
           {backup.msg && <p className="text-small text-secondary">{backup.msg}</p>}
-          {backup.err && <p className="text-small text-red-400">{backup.err}</p>}
+          {backup.err && <p className="text-small text-danger">{backup.err}</p>}
         </div>
       </Card>
 
@@ -414,7 +508,7 @@ export default function Settings({ settings, setSettings, setPage, addToast }) {
           </div>
 
           {todoistMsg && <p className="text-small text-secondary">{todoistMsg}</p>}
-          {todoistErr && <p className="text-small text-red-400">{todoistErr}</p>}
+          {todoistErr && <p className="text-small text-danger">{todoistErr}</p>}
         </div>
       </Card>
 
@@ -484,128 +578,10 @@ export default function Settings({ settings, setSettings, setPage, addToast }) {
           </div>
 
           {s2Msg && <p className="text-small text-secondary">{s2Msg}</p>}
-          {s2Err && <p className="text-small text-red-400">{s2Err}</p>}
+          {s2Err && <p className="text-small text-danger">{s2Err}</p>}
         </div>
       </Card>
 
-      <Card className="p-8">
-        <div className="space-y-8">
-          <div className="space-y-4">
-            <SettingRow title="Color scheme" description="Those who use light mode need help">
-              <Select
-                value={settings.theme || 'monochrome'}
-                onChange={(e) => setSettings((prev) => ({ ...prev, theme: e.target.value }))}
-                variant="strong"
-                className="w-40 shrink-0"
-              >
-                {themes.map((theme) => (
-                  <option key={theme.id} value={theme.id}>
-                    {theme.name}
-                  </option>
-                ))}
-              </Select>
-            </SettingRow>
-
-            <SettingRow title="Global font" description="Typeface used across the application">
-              <Select
-                aria-label="Global font"
-                value={settings.fontFamily || 'dm-sans'}
-                onChange={(event) => {
-                  setSettings((prev) => ({ ...prev, fontFamily: event.target.value }))
-                  addToast?.('Global font changed', 'success')
-                }}
-                variant="strong"
-                className="w-52 shrink-0"
-              >
-                {fonts.map((font) => (
-                  <option key={font.id} value={font.id}>
-                    {font.name}
-                  </option>
-                ))}
-              </Select>
-            </SettingRow>
-
-            <SettingRow title="Notes font" description="Typeface used while writing and reading notes">
-              <Select
-                aria-label="Notes font"
-                value={settings.notesFontFamily || 'current'}
-                onChange={(event) => {
-                  setSettings((prev) => ({ ...prev, notesFontFamily: event.target.value }))
-                  addToast?.('font changed', 'success')
-                }}
-                variant="strong"
-                className="w-52 shrink-0"
-              >
-                <option value="current">Current (default)</option>
-                <option value="source-sans-3">Source Sans 3</option>
-                <option value="atkinson-hyperlegible">Atkinson Hyperlegible</option>
-              </Select>
-            </SettingRow>
-
-            <SettingRow title="Home page layout" description="Choose how search results are displayed">
-              <Select
-                value={settings.homeLayout || 'list'}
-                onChange={(e) => setSettings((prev) => ({ ...prev, homeLayout: e.target.value }))}
-                variant="strong"
-                className="w-40 shrink-0"
-              >
-                {layouts.map((layout) => (
-                  <option key={layout.id} value={layout.id}>
-                    {layout.name}
-                  </option>
-                ))}
-              </Select>
-            </SettingRow>
-
-            <SettingRow title="Default PDF zoom" description="Controls the initial PDF scale and Ctrl+0 reset">
-              <Select
-                value={settings.defaultPdfZoom || 'actual'}
-                onChange={(e) => setSettings((prev) => ({ ...prev, defaultPdfZoom: e.target.value }))}
-                variant="strong"
-                className="w-44 shrink-0"
-              >
-                {pdfZoomOptions.map((option) => (
-                  <option key={option.id} value={option.id}>
-                    {option.name}
-                  </option>
-                ))}
-              </Select>
-            </SettingRow>
-
-            <SettingRow title="Default reader view" description="How each paper opens when you enter the reader">
-              <Select
-                value={settings.defaultReaderView || 'split'}
-                onChange={(e) => setSettings((prev) => ({ ...prev, defaultReaderView: e.target.value }))}
-                variant="strong"
-                className="w-40 shrink-0"
-              >
-                {readerViewOptions.map((option) => (
-                  <option key={option.id} value={option.id}>
-                    {option.name}
-                  </option>
-                ))}
-              </Select>
-            </SettingRow>
-
-            <SettingRow
-              as="label"
-              title="Continuous PDF scrolling"
-              description="Scroll through pages as one document"
-              className="cursor-pointer"
-            >
-              <input
-                type="checkbox"
-                className="w-5 h-5 accent-secondary cursor-pointer"
-                checked={settings.continuousScroll}
-                onChange={(e) =>
-                  setSettings((prev) => ({ ...prev, continuousScroll: e.target.checked }))
-                }
-              />
-            </SettingRow>
-
-          </div>
-        </div>
-      </Card>
     </PageShell>
   )
 }

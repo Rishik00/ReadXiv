@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>03 Stage · ReadXiv</title>
+<link rel="stylesheet" href="v3.css">
+<style>
+  html { scroll-snap-type: y mandatory; scroll-behavior: smooth; }
+  html::-webkit-scrollbar { display: none; }
+  .scene { position: relative; height: 100vh; min-height: 620px; scroll-snap-align: start; display: grid; place-items: center; padding: 90px clamp(24px, 6vw, 96px); }
+  main { transition: opacity var(--slow), filter var(--slow); }
+  body.searching main { opacity: .28; filter: blur(3px); }
+
+  /* Scene 1: the greeting. The bar is not in the flow; it is the fixed dock below. */
+  .find { text-align: center; align-content: center; }
+  .find h1 { max-width: 980px; margin: 18px auto 0; font: 430 clamp(44px, 6vw, 84px)/1.02 var(--serif); letter-spacing: -.05em; transition: opacity var(--fast); }
+  .find h1 em { font-weight: 330; }
+  .find h1.out { opacity: 0; }
+  .cue { position: absolute; bottom: 36px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; font: 12px var(--mono); color: var(--faint); animation: bob 2.6s ease-in-out infinite; }
+  @keyframes bob { 50% { transform: translate(-50%, 4px); } }
+
+  /* The dock: one bar that travels from the greeting to the top edge. */
+  .slot { height: 62px; margin-top: 44px; }
+  .dock { position: fixed; z-index: 20; left: 50%; top: 0; width: min(720px, calc(100vw - 48px)); transform: translateX(-50%); transition: width 520ms var(--ease); }
+  body.gliding .dock { transition: top 520ms var(--ease), width 520ms var(--ease); }
+  .dock .bar { transition: height 520ms var(--ease), border-radius 520ms var(--ease), border-color var(--fast), background var(--fast), box-shadow var(--slow); }
+  body.docked .dock { top: 10px; width: min(460px, calc(100vw - 360px)); }
+  body.docked .dock .bar { height: 40px; border-radius: 999px; border-color: var(--line2); background: #0a0a0acc; backdrop-filter: blur(10px); }
+  body.docked .dock .bar-glyph { font-size: 20px; }
+  body.docked .dock input { font-size: 12px; }
+  body.docked .dock .bar:focus-within { border-color: #fff; }
+  .panel { position: absolute; left: 0; right: 0; top: calc(100% + 10px); padding: 8px; border: 1px solid var(--line2); border-radius: 14px; background: #0b0b0bf0; backdrop-filter: blur(14px); box-shadow: 0 30px 80px #000; animation: rx-rise 220ms var(--ease) both; }
+  body.docked .panel { width: min(640px, calc(100vw - 48px)); left: 50%; transform: translateX(-50%); }
+
+  /* Scene 2: the desk. */
+  .desk { width: min(1180px, 100%); display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: clamp(40px, 6vw, 96px); align-items: end; }
+  .hero { cursor: pointer; transition: opacity var(--slow); }
+  .desk[data-sel]:not([data-sel="0"]) .hero { opacity: .4; }
+  .hero h2 { margin-top: 20px; font: 430 clamp(34px, 3.8vw, 54px)/1.06 var(--serif); letter-spacing: -.04em; }
+  .hero .authors { margin-top: 14px; font: 13px var(--mono); color: var(--muted); }
+  .folio { margin-top: 48px; display: flex; align-items: baseline; gap: 14px; }
+  .folio strong { font: 350 clamp(96px, 11vw, 150px)/.8 var(--serif); letter-spacing: -.06em; }
+  .folio span { font: 300 30px var(--serif); color: var(--muted); }
+  .folio em { margin-left: auto; font: normal 13px var(--mono); color: var(--ink2); }
+  .hero .rx-progress { margin-top: 22px; }
+  .starred li { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 12px; align-items: baseline; padding: 15px 0; border-top: 1px solid var(--line); cursor: pointer; color: var(--muted); transition: color var(--fast); }
+  .starred li:last-child { border-bottom: 1px solid var(--line); }
+  .starred .n { font: 12px var(--mono); color: var(--faint); }
+  .starred .t { font: 440 19px/1.3 var(--serif); }
+  .starred time { font: 12px var(--mono); color: var(--faint); }
+  .starred li[aria-current="true"] { color: var(--ink); }
+  .starred li[aria-current="true"] .n::before { content: '→ '; }
+  .starred .label { margin-bottom: 16px; }
+
+  /* Scene 3: numbers. */
+  .numbers { width: min(1180px, 100%); }
+  .big { display: flex; align-items: baseline; gap: 18px; margin-top: 20px; }
+  .big strong { font: 330 clamp(120px, 16vw, 230px)/.8 var(--serif); letter-spacing: -.07em; }
+  .big span { font: 300 italic 34px var(--serif); color: var(--ink2); }
+  .numbers .rx-chart { height: 130px; margin-top: 44px; }
+  .facts { display: grid; grid-template-columns: repeat(3, auto); justify-content: space-between; gap: 24px; margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line); font: 17px var(--serif); color: var(--ink2); }
+  .facts b { color: var(--ink); font-weight: 450; }
+
+  /* Scene rail. */
+  .rail { position: fixed; z-index: 15; right: clamp(18px, 3vw, 44px); top: 50%; transform: translateY(-50%); display: grid; gap: 16px; font: 12px var(--mono); color: var(--faint); text-align: right; }
+  .rail span { display: flex; align-items: center; justify-content: flex-end; gap: 10px; transition: color var(--fast); }
+  .rail span::after { content: ''; width: 14px; height: 1px; background: currentColor; transition: width var(--slow) var(--ease); }
+  .rail span[aria-current="true"] { color: var(--ink); }
+  .rail span[aria-current="true"]::after { width: 30px; }
+  .rail small { margin-top: 8px; color: var(--faint); display: flex; gap: 4px; justify-content: flex-end; }
+</style></head>
+<body>
+<div class="dock" data-dock>
+  <label class="bar">
+    <span class="bar-glyph" aria-hidden="true">⌕</span>
+    <span class="sr-only">Search your pile or paste an arXiv link</span>
+    <input data-input autocomplete="off" spellcheck="false" placeholder="Search the pile, or paste an arXiv link" role="combobox" aria-controls="results" aria-expanded="false">
+    <span class="bar-hint idle"><kbd>/</kbd></span>
+  </label>
+  <div class="panel" data-panel hidden><div class="rx-results" id="results" role="listbox" data-results></div></div>
+</div>
+
+<nav class="rail" aria-label="Scenes"><span data-rail="0">Find</span><span data-rail="1">Desk</span><span data-rail="2">Numbers</span><small><kbd>↑</kbd><kbd>↓</kbd></small></nav>
+
+<main>
+  <section class="scene find" data-scene>
+    <div>
+      <p class="label" data-date></p>
+      <h1 data-greeting></h1>
+      <div class="slot" data-slot aria-hidden="true"></div>
+    </div>
+    <p class="cue"><kbd>↓</kbd> your desk, where the guilt lives</p>
+  </section>
+
+  <section class="scene" data-scene>
+    <div class="desk" data-desk data-sel="0">
+      <article class="hero" data-pick="0">
+        <p class="label">Continue reading</p>
+        <h2 data-title></h2>
+        <p class="authors" data-authors></p>
+        <div class="folio"><strong data-page></strong><span>/ <span data-pages></span></span><em>⏎ resume</em></div>
+        <div class="rx-progress"><i data-bar></i></div>
+      </article>
+      <div class="starred">
+        <p class="label">Starred · <kbd>J</kbd> <kbd>K</kbd></p>
+        <ol data-list></ol>
+      </div>
+    </div>
+  </section>
+
+  <section class="scene" data-scene>
+    <div class="numbers">
+      <p class="label">The numbers · <kbd>T</kbd></p>
+      <div class="big"><strong>28.4</strong><span>hours read. 3.2 this week.</span></div>
+      <svg class="rx-chart" data-chart aria-label="Papers opened per day for the last 30 days"></svg>
+      <div class="facts"><span><b>6-day</b> streak, best 12</span><span><b>42</b> days with any reading</span><span><b>64</b> papers still queued, patiently</span></div>
+    </div>
+  </section>
+</main>
+<script src="v3.js"></script>
+<script>
+  const { $, $$, esc, current, desk } = RX
+  RX.chrome('03-stage')
+  $('[data-date]').textContent = RX.dateline()
+  $('[data-greeting]').innerHTML = RX.greeting()
+  $('[data-title]').textContent = current.title
+  $('[data-authors]').textContent = current.authors
+  $('[data-page]').textContent = current.page
+  $('[data-pages]').textContent = current.pages
+  $('[data-bar]').style.width = `${(current.page / current.pages) * 100}%`
+  $('[data-list]').innerHTML = desk.slice(1).map((paper, index) => `<li data-pick="${index + 1}"><span class="n">0${index + 1}</span><span class="t">${esc(paper.title)}</span><time>${paper.ago}</time></li>`).join('')
+  RX.chart($('[data-chart]'))
+
+  const scenes = $$('[data-scene]')
+  const input = $('[data-input]')
+  const panel = $('[data-panel]')
+  let scene = 0
+  let sel = 0
+
+  // Undocked, the bar tracks its slot under the greeting; past 30% of a screen it glides to the top dock.
+  const dock = $('[data-dock]')
+  const slot = $('[data-slot]')
+  let docked = null
+  let glide
+  function sync() {
+    scene = Math.round(scrollY / innerHeight)
+    const next = scrollY > innerHeight * 0.3
+    if (docked !== null && next !== docked) {
+      document.body.classList.add('gliding')
+      clearTimeout(glide)
+      glide = setTimeout(() => document.body.classList.remove('gliding'), 540)
+    }
+    docked = next
+    document.body.classList.toggle('docked', docked)
+    dock.style.top = docked ? '10px' : `${slot.getBoundingClientRect().top}px`
+    $$('[data-rail]').forEach(node => node.setAttribute('aria-current', String(Number(node.dataset.rail) === scene)))
+  }
+  const go = index => scenes[Math.max(0, Math.min(index, scenes.length - 1))].scrollIntoView({ behavior: 'smooth' })
+  function select(index) {
+    if (scene !== 1) go(1)
+    sel = (index + desk.length) % desk.length
+    $('[data-desk]').dataset.sel = sel
+    $$('.starred li').forEach(node => node.setAttribute('aria-current', String(Number(node.dataset.pick) === sel)))
+  }
+
+  addEventListener('scroll', sync, { passive: true })
+  addEventListener('resize', sync)
+  sync()
+  RX.bar({
+    input, results: $('[data-results]'),
+    onQuery: () => { panel.hidden = false; document.body.classList.add('searching'); input.setAttribute('aria-expanded', 'true') },
+    onClear: () => { panel.hidden = true; document.body.classList.remove('searching'); input.setAttribute('aria-expanded', 'false') },
+  })
+  $$('[data-pick]').forEach(node => node.addEventListener('click', () => { select(Number(node.dataset.pick)); RX.open(desk[sel]) }))
+
+  RX.help([['Find, or paste a link to add', ['/']], ['Next / previous scene', ['↓', '↑']], ['Jump to a scene', ['1', '2', '3']], ['Desk ↔ Numbers', ['T']], ['Move through starred papers', ['J', 'K']], ['Resume the selected paper', ['⏎']], ['Upload a PDF', ['U']], ['Previous / next study', ['[', ']']]])
+  RX.keys({
+    '/': () => input.focus(),
+    ArrowDown: () => go(scene + 1), PageDown: () => go(scene + 1), ' ': () => go(scene + 1),
+    ArrowUp: () => go(scene - 1), PageUp: () => go(scene - 1),
+    1: () => go(0), 2: () => go(1), 3: () => go(2),
+    t: () => go(scene === 2 ? 1 : 2),
+    j: () => select(sel + 1),
+    k: () => select(sel - 1),
+    Enter: () => RX.open(desk[sel]),
+    Escape: () => go(0),
+    u: () => RX.upload(),
+  })
+</script>
+</body></html>

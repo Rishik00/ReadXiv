@@ -75,13 +75,15 @@ function scheduleWindowStateSave() {
 }
 
 function startServer() {
-  const appRoot = app.isPackaged
-    ? path.join(process.resourcesPath, 'app.asar.unpacked')
-    : path.join(__dirname, '..');
+  // Packaged builds copy server/ (with its node_modules) to resources/ via extraResources.
+  const appRoot = app.isPackaged ? process.resourcesPath : path.join(__dirname, '..');
   const serverPath = path.join(appRoot, 'server', 'index.js');
-  serverProcess = spawn('node', [serverPath], {
+  // Packaged builds run the server on Electron's bundled Node so users don't need Node installed.
+  const nodeBinary = app.isPackaged ? process.execPath : 'node';
+  const nodeEnv = app.isPackaged ? { ELECTRON_RUN_AS_NODE: '1' } : {};
+  serverProcess = spawn(nodeBinary, [serverPath], {
     cwd: path.join(appRoot, 'server'),
-    env: { ...process.env, PORT: String(SERVER_PORT) },
+    env: { ...process.env, ...nodeEnv, PORT: String(SERVER_PORT) },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   serverProcess.stdout?.on('data', (d) => process.stdout.write(d.toString()));
@@ -144,6 +146,13 @@ function createWindow() {
 
   mainWindow.once('ready-to-show', () => mainWindow.show());
   mainWindow.setMenuBarVisibility(false);
+  // F11 belongs to the app, not the hidden default menu: in the Reader it toggles focus mode (page only,
+  // full screen), elsewhere it toggles full screen. We stop Electron's own handling and tell the page.
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown' || input.key !== 'F11') return;
+    event.preventDefault();
+    mainWindow.webContents.send('shortcut-f11');
+  });
   if (savedWindowState.maximized) mainWindow.maximize();
   mainWindow.on('move', scheduleWindowStateSave);
   mainWindow.on('resize', scheduleWindowStateSave);
@@ -172,9 +181,28 @@ function createWindow() {
     if (typeof url === 'string' && /^https?:\/\//i.test(url)) shell.openExternal(url);
   });
 
-  mainWindow.on('close', () => {
+  // Closing the window also stops the server (window-all-closed), so first give the page a chance to
+  // send unsaved notes and reading position. We hold the close, ask the page to flush, and close for real
+  // when it answers 'flush-done' or after 2 seconds, whichever comes first.
+  let flushedBeforeClose = false;
+  let flushInProgress = false;
+  mainWindow.on('close', (event) => {
     clearTimeout(windowStateSaveTimer);
     saveWindowState();
+    if (flushedBeforeClose || mainWindow.webContents.isDestroyed() || mainWindow.webContents.isCrashed()) return;
+    event.preventDefault();
+    if (flushInProgress) return;
+    flushInProgress = true;
+    const closeForReal = () => {
+      if (flushedBeforeClose) return;
+      flushedBeforeClose = true;
+      clearTimeout(flushTimeout);
+      ipcMain.removeListener('flush-done', closeForReal);
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
+    };
+    const flushTimeout = setTimeout(closeForReal, 2000);
+    ipcMain.once('flush-done', closeForReal);
+    mainWindow.webContents.send('flush-before-close');
   });
   mainWindow.on('closed', () => { mainWindow = null; });
 }
@@ -201,6 +229,14 @@ ipcMain.on('window-toggle-maximize', () => {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.isMaximized()) mainWindow.unmaximize();
   else mainWindow.maximize();
+});
+
+ipcMain.on('window-set-fullscreen', (_event, on) => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setFullScreen(Boolean(on));
+});
+
+ipcMain.on('window-toggle-fullscreen', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setFullScreen(!mainWindow.isFullScreen());
 });
 
 ipcMain.on('window-close', () => {

@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>03 Timeline · ReadXiv</title>
+<link rel="stylesheet" href="v4.css">
+<style>
+  body { overflow: hidden; }
+  main { height: 100vh; min-height: 680px; display: grid; grid-template-rows: auto auto 1fr; gap: 34px; width: min(1200px, calc(100% - 96px)); margin: 0 auto; padding: 104px 0 150px; transition: opacity var(--slow), filter var(--slow); }
+  body.searching main { opacity: .22; filter: blur(4px); }
+
+  .top { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 60px; align-items: end; }
+  .top h1 { margin-top: 16px; font: 430 clamp(36px, 4.2vw, 56px)/1.05 var(--serif); letter-spacing: -.045em; }
+  .cont { padding-left: 28px; border-left: 1px solid var(--line2); cursor: pointer; }
+  .cont h2 { margin-top: 12px; font: 440 21px/1.2 var(--serif); letter-spacing: -.02em; }
+  .cont-foot { margin-top: 14px; display: flex; justify-content: space-between; font: 12px var(--mono); color: var(--ink2); }
+  .cont .progress { margin-top: 10px; }
+
+  .figures { display: flex; gap: 42px; font: 13px var(--mono); color: var(--muted); }
+  .figures b { font: 400 24px var(--serif); color: var(--ink); margin-right: 6px; letter-spacing: -.02em; }
+
+  /* The chart is the desk: every important paper sits on the day you last opened it. */
+  .plot { position: relative; min-height: 240px; max-height: 280px; align-self: end; height: 100%; margin-bottom: 20px; }
+  .plot svg { position: absolute; inset: 0 0 26px; width: 100%; height: calc(100% - 26px); }
+  .axis { position: absolute; left: 0; right: 0; bottom: 0; display: flex; justify-content: space-between; padding-top: 8px; border-top: 1px solid var(--line2); font: 11px var(--mono); color: var(--faint); }
+  .pin { position: absolute; width: 11px; height: 11px; margin: -5.5px 0 0 -5.5px; border-radius: 50%; background: #000; border: 1.5px solid var(--ink2); cursor: pointer; transition: transform 300ms var(--ease), background 300ms; }
+  .pin[aria-current="true"] { transform: scale(1.5); background: var(--ink); border-color: var(--ink); }
+  .pin.today { border-style: dashed; }
+  .guide { position: absolute; bottom: 26px; width: 1px; background: linear-gradient(var(--ink), transparent); transition: left 420ms var(--ease), top 420ms var(--ease); pointer-events: none; }
+  .note { position: absolute; width: 330px; padding: 16px 18px; border: 1px solid var(--line2); border-radius: 14px; background: #0b0b0be6; backdrop-filter: blur(10px); pointer-events: none; transition: left 420ms var(--ease), top 420ms var(--ease); }
+  .note.swap .note-body { animation: rise 260ms var(--ease) both; }
+  .note-top { display: flex; justify-content: space-between; font: 12px var(--mono); color: var(--muted); letter-spacing: .06em; text-transform: uppercase; }
+  .note h3 { margin-top: 10px; font: 440 19px/1.22 var(--serif); letter-spacing: -.015em; }
+  .note p { margin-top: 8px; font: 12px var(--mono); color: var(--muted); }
+
+  /* Bar: an island at the bottom that opens upward. */
+  .island { position: fixed; z-index: 30; left: 50%; bottom: 52px; width: 400px; transform: translateX(-50%); transition: width 460ms var(--ease); }
+  .island[data-active="true"] { width: min(680px, calc(100vw - 48px)); }
+  .island .cmp { display: flex; flex-direction: column-reverse; }
+  .island .cmp-field { min-height: 50px; padding: 8px 12px 8px 20px; border: 1px solid var(--line2); border-radius: 25px; background: #0d0d0de6; backdrop-filter: blur(12px); box-shadow: 0 20px 50px -20px #000; transition: border-color var(--fast), border-radius 420ms var(--ease); }
+  .island .cmp-field:focus-within { border-color: var(--ink); }
+  .island .cmp[data-mode="add"] .cmp-field { align-items: flex-start; border-radius: 18px; padding-top: 14px; padding-bottom: 14px; }
+  .island .cmp-input { font: 14px var(--mono); }
+  .island .cmp-area { font: 14px/1.7 var(--mono); }
+  .island .cmp-out { margin-bottom: 10px; padding: 6px; border: 1px solid var(--line2); border-radius: 18px; background: #0b0b0bf2; backdrop-filter: blur(16px); box-shadow: 0 -20px 80px #000; }
+</style></head>
+<body>
+<main>
+  <header class="top">
+    <div>
+      <p class="label" data-date></p>
+      <h1 data-greeting></h1>
+    </div>
+    <article class="cont" data-cont>
+      <p class="label">Continue reading · <kbd>R</kbd></p>
+      <h2 data-title></h2>
+      <div class="cont-foot"><span data-where></span><span>today</span></div>
+      <div class="progress"><i data-bar></i></div>
+    </article>
+  </header>
+
+  <p class="figures" data-figures></p>
+
+  <section class="plot" data-plot aria-label="Important papers on your reading timeline">
+    <svg data-chart aria-hidden="true"></svg>
+    <div class="guide" data-guide></div>
+    <div class="note" data-note aria-live="polite"><div class="note-body" data-note-body></div></div>
+    <div class="axis" data-axis></div>
+  </section>
+</main>
+<div class="island" data-island><div data-cmp></div></div>
+<script src="v4.js"></script>
+<script>
+  const { $, $$, esc, current, desk, stats } = RX
+  RX.chrome('03-timeline.html')
+  $('[data-date]').textContent = RX.dateline()
+  $('[data-greeting]').innerHTML = RX.greeting()
+  $('[data-title]').textContent = current.title
+  $('[data-where]').textContent = RX.where(current)
+  $('[data-bar]').style.width = `${RX.pct(current)}%`
+  $('[data-cont]').addEventListener('click', () => RX.open(current))
+  $('[data-figures]').innerHTML = `<span><b>${stats.hours}h</b>read, ${stats.week} this week</span><span><b>${stats.streak}d</b>streak, best ${stats.best}</span><span><b>${stats.active}</b>active days</span><span><b>${stats.opened7}</b>opened this week</span>`
+  const fmt = d => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+  const n = stats.days.length
+  $('[data-axis]').innerHTML = [0, 10, 20, n - 1].map(i => `<span>${i === n - 1 ? 'today' : fmt(stats.days[i].date)}</span>`).join('')
+
+  const plot = $('[data-plot]')
+  const points = RX.chart($('[data-chart]'), { height: 100 })
+  plot.insertAdjacentHTML('beforeend', desk.map((p, i) => `<button class="pin ${i ? '' : 'today'}" data-i="${i}" aria-label="${esc(p.title)}"></button>`).join(''))
+  const pins = $$('.pin', plot)
+  let sel = 1
+
+  function place() {
+    const w = plot.clientWidth
+    const h = plot.clientHeight - 26
+    pins.forEach(pin => {
+      const [x, y] = points[n - 1 - desk[+pin.dataset.i].days]
+      pin.style.left = `${(x / 300) * w}px`
+      pin.style.top = `${(y / 100) * h}px`
+    })
+    const pin = pins[sel]
+    const x = parseFloat(pin.style.left)
+    const y = parseFloat(pin.style.top)
+    const guide = $('[data-guide]')
+    guide.style.left = `${x}px`
+    guide.style.top = `${y}px`
+    const note = $('[data-note]')
+    note.style.left = `${Math.max(0, Math.min(x - 165, w - 330))}px`
+    note.style.top = `${Math.max(-10, y - note.offsetHeight - 28)}px`
+  }
+  function select(index) {
+    sel = Math.max(0, Math.min(index, desk.length - 1))
+    const p = desk[sel]
+    pins.forEach(pin => pin.setAttribute('aria-current', String(+pin.dataset.i === sel)))
+    const note = $('[data-note]')
+    $('[data-note-body]').innerHTML = `<div class="note-top"><span>${sel ? `Important · ${String(sel).padStart(2, '0')}` : 'Continue'}</span><span>${RX.ago(p.days)}</span></div><h3>${esc(p.title)}</h3><p>${esc(p.authors.split(',')[0])} · ${RX.where(p)} · ⏎ open</p>`
+    note.classList.remove('swap'); void note.offsetWidth; note.classList.add('swap')
+    place()
+  }
+  select(1)
+  addEventListener('resize', place)
+  document.fonts?.ready.then(place)
+  plot.addEventListener('click', event => { const pin = event.target.closest('.pin'); if (pin) { +pin.dataset.i === sel ? RX.open(desk[sel]) : select(+pin.dataset.i) } })
+
+  RX.composer($('[data-cmp]'), { onState: s => { document.body.classList.toggle('searching', s.filled); $('[data-island]').dataset.active = String(s.focused || s.filled) } })
+  RX.keys({
+    j: () => select(sel + 1), ArrowLeft: () => select(sel + 1),
+    k: () => select(sel - 1), ArrowRight: () => select(sel - 1),
+    Enter: () => RX.open(desk[sel]),
+    r: () => RX.open(current),
+    Escape: () => select(1),
+  }, [['Resume where you left off', ['R']], ['Walk back / forward in time', ['J', 'K']], ['Same, spatially', ['←', '→']], ['Open the pinned paper', ['⏎']]])
+</script>
+</body></html>

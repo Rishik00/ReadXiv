@@ -84,8 +84,41 @@ ReadXiv stores data in `~/.papyrus/`:
 - `papyrus.db` - SQLite database
 - `pdfs/` - downloaded PDF files
 - `notes/` - Markdown notes
+- `notes/images/` - images uploaded or pasted into notes
 - `canvas/` - canvas data
 - `config.json` - local app/server configuration
+
+## Notes: images and equations
+
+Run `npm run dev` and open a paper's Notes tab. Use the image button to
+upload a PNG, JPEG, GIF, or WebP (up to 10 MB), or paste/drop an image into
+the editor. Image settings support alt text and resizing. Uploaded images
+stay on the local server and work without an internet connection; include
+`notes/images/` when copying your notes to another machine. Database-only
+backups do not include notes or images.
+
+Use **Inline equation** or **Display equation**, or type `$x^2$` and
+`$$x^2$$`. Like Obsidian, `$…$` uses two dollar signs total for inline math,
+and `$$…$$` uses four total for a display block. Type `$$` on an empty line
+and press Enter to start a multiline block; close it with `$$` on a new line.
+Click an equation (or focus it and press Enter) to edit its source
+with a live KaTeX preview. Display equations accept multiline LaTeX such as
+`aligned` and `bmatrix`. Enter finishes inline editing; Ctrl/Cmd+Enter finishes
+display editing. Escape or clicking outside also finishes editing. Errors
+appear beside the source so you can correct them. Notes still autosave as
+Markdown, using `$…$` and `$$…$$` for math.
+
+The PDF toolbar also includes **Bookmark this page**, **Bookmarks**, and
+**Select figure for notes**. Bookmarks are saved in the library database.
+For a figure, drag a rectangle on one page, then choose **Add figure to notes**;
+the crop is saved locally with a source link back to that PDF page.
+
+Clicking a PDF citation opens **References** without moving your reading
+position. The cited PDF entry is shown and a matching reference is selected
+when its title or paper ID can be identified. References without an arXiv ID
+are visible too; adding to the library still requires an arXiv ID. Ordinary
+section/figure links keep their PDF navigation. This requires links and text
+in the PDF; scanned or unlinked citations retain the PDF's existing behavior.
 
 ## Publish Checklist
 
@@ -97,7 +130,7 @@ ReadXiv stores data in `~/.papyrus/`:
 
 ## Todoist (optional)
 
-Open **Settings** in ReadXiv (`Space c`), use the **Todoist** section: paste your [Todoist API token](https://app.todoist.com/app/settings/integrations), choose Inbox or a project (or create **ReadXiv Todoist**), then Save. Data is stored in `~/.papyrus/config.json` on that machine.
+Open **Settings** in ReadXiv (type `settings` in the Home Find bar), use the **Todoist** section: paste your [Todoist API token](https://app.todoist.com/app/settings/integrations), choose Inbox or a project (or create **ReadXiv Todoist**), then Save. Data is stored in `~/.papyrus/config.json` on that machine.
 
 Optional: set `TODOIST_API_TOKEN` and `TODOIST_PROJECT_ID` on the **server process** to override the file. See **Help** in the app.
 

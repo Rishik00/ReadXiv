@@ -1,11 +1,34 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
+import { IS_IPAD } from '../lib/device';
+import { keyLabel } from '../lib/keymap';
 
 const dropdownPanelClass =
   'absolute bottom-[calc(100%+10px)] left-1/2 z-[101] flex -translate-x-1/2 flex-col gap-0.5 rounded-xl border border-border bg-surface p-1.5 shadow-[0_10px_25px_rgba(0,0,0,0.5)] transition-all duration-200';
 
 const dropdownOpenClass = 'pointer-events-auto translate-y-0 opacity-100';
 const dropdownClosedClass = 'pointer-events-none translate-y-2 opacity-0';
+
+/**
+ * A tiny store for the PDF's live state (page, zoom, page count, highlight mode, ...).
+ * PdfViewer writes to it and only this toolbar reads it, so turning a page or zooming redraws the
+ * toolbar alone instead of the whole Reader (and its notes editor).
+ */
+export function createToolbarMetricsStore() {
+  let metrics = null;
+  const listeners = new Set();
+  return {
+    get: () => metrics,
+    set: (next) => {
+      metrics = next;
+      listeners.forEach((listener) => listener());
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+}
 
 function flattenOutline(items, depth = 0) {
   return items.flatMap((item) => [
@@ -15,7 +38,7 @@ function flattenOutline(items, depth = 0) {
 }
 
 /**
- * Bottom-left PDF toolbar. Space+T (reader) opens page jump. Parent hides via Space+o.
+ * Bottom-left PDF toolbar. t (reader) opens page jump; h hides the toolbar (see lib/keymap.js).
  */
 const STATUS_OPTIONS = [
   { id: 'queued', label: 'Queued' },
@@ -34,7 +57,7 @@ function statusColor(status) {
 export default function ReaderPdfFloatingToolbar({
   pdfViewerRef,
   pdfPanelRef,
-  toolbarMetrics,
+  metricsStore,
   viewMode,
   onSetView,
   pageInputFocusNonce = 0,
@@ -44,6 +67,11 @@ export default function ReaderPdfFloatingToolbar({
   onChangeNoteTemplate,
   status = 'queued',
   onChangeStatus,
+  slots = [],
+  slotSourceName,
+  currentPaperId,
+  onOpenSlot,
+  nav = null,
 }) {
   const [stripOpen, setStripOpen] = useState(true);
   const [mouseActive, setMouseActive] = useState(true);
@@ -56,6 +84,7 @@ export default function ReaderPdfFloatingToolbar({
   const pageInputRef = useRef(null);
   const idleTimerRef = useRef(null);
 
+  const toolbarMetrics = useSyncExternalStore(metricsStore.subscribe, metricsStore.get) || {};
   const docReady = toolbarMetrics?.docReady;
   const scalePct = toolbarMetrics?.scale != null ? Math.round(toolbarMetrics.scale * 100) : null;
   const numPages = toolbarMetrics?.numPages ?? 0;
@@ -84,7 +113,10 @@ export default function ReaderPdfFloatingToolbar({
     window.addEventListener('mousedown', resetIdleTimer, { passive: true });
     window.addEventListener('wheel', resetIdleTimer, { passive: true });
     window.addEventListener('keydown', resetIdleTimer);
+    // iPad: a finger touch wakes the toolbar the way a mouse move does on desktop.
+    if (IS_IPAD) window.addEventListener('touchstart', resetIdleTimer, { passive: true });
     return () => {
+      window.removeEventListener('touchstart', resetIdleTimer);
       if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
       window.removeEventListener('mousemove', resetIdleTimer);
       window.removeEventListener('mousedown', resetIdleTimer);
@@ -195,6 +227,38 @@ export default function ReaderPdfFloatingToolbar({
       </button>
 
       <div className="reader-pdf-toolbar-m8-panel flex max-w-[min(100vw-4rem,52rem)] flex-wrap items-center gap-1 rounded-[18px] border border-border bg-surface px-1.5 py-1.5 shadow-[0_3px_14px_rgba(0,0,0,0.45)]">
+        {nav && (
+          <>
+            <nav className="flex items-center rounded-[14px] border border-border bg-background p-0.5" aria-label="Navigation">
+              <button type="button" className="reader-toolbar-nav-btn" onClick={nav.onBack} aria-label="Back">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6" /></svg>
+                Back
+              </button>
+              <button type="button" className="reader-toolbar-nav-btn" onClick={nav.onHome}>Home</button>
+              <button type="button" className="reader-toolbar-nav-btn" onClick={nav.onLibrary}>Library</button>
+            </nav>
+            <div className="h-4 w-px shrink-0 bg-border" aria-hidden />
+          </>
+        )}
+        {slots.length > 0 && (
+          <>
+            <nav className="flex items-center rounded-[14px] border border-border bg-background p-0.5" aria-label={`Reader slots: ${slotSourceName}`}>
+              {slots.map((slot, index) => (
+                <button
+                  key={slot.id}
+                  type="button"
+                  className="reader-slot"
+                  aria-current={slot.id === currentPaperId}
+                  title={`Ctrl+${index + 1} · ${slot.title || slot.id}${slotSourceName ? ` (${slotSourceName})` : ''}`}
+                  onClick={() => slot.id !== currentPaperId && onOpenSlot?.(slot)}
+                >
+                  {index + 1}
+                </button>
+              ))}
+            </nav>
+            <div className="h-4 w-px shrink-0 bg-border" aria-hidden />
+          </>
+        )}
         <div className="flex items-center rounded-[14px] border border-border bg-background p-0.5">
           <button
             type="button"
@@ -237,9 +301,9 @@ export default function ReaderPdfFloatingToolbar({
             className={`${dropdownPanelClass} min-w-[10rem] ${viewMenuOpen ? dropdownOpenClass : dropdownClosedClass}`}
           >
             {[
-              { id: 'pdf', label: 'PDF Only', hint: 'Space 1' },
-              { id: 'split', label: 'Split View', hint: 'Space 2' },
-              { id: 'notes', label: 'Notes Only', hint: 'Space 3' },
+              { id: 'pdf', label: 'PDF only', hint: keyLabel('reader', 'pdf') },
+              { id: 'split', label: 'Split view', hint: keyLabel('reader', 'split') },
+              { id: 'notes', label: 'Notes only', hint: keyLabel('reader', 'notes') },
             ].map((opt) => (
               <button
                 key={opt.id}
@@ -323,7 +387,7 @@ export default function ReaderPdfFloatingToolbar({
             type="text"
             inputMode="numeric"
             aria-label="Page number"
-            title="Go to page (Space + T)"
+            title={`Go to page (${keyLabel('reader', 'jump')})`}
             disabled={!docReady || !numPages}
             value={docReady && numPages ? pageInput : '—'}
             onChange={(e) => setPageInput(e.target.value.replace(/\D/g, ''))}
@@ -350,11 +414,11 @@ export default function ReaderPdfFloatingToolbar({
               type="button"
             className={`flex h-7 items-center gap-1 rounded-[14px] border border-border bg-background px-2 font-mono text-very-small text-foreground transition-colors hover:bg-border ${outlineOpen ? 'ring-1 ring-secondary/50 text-secondary' : ''}`}
               onClick={openOutlineMenu}
-              title="Document outline"
-              aria-label="Toggle document outline"
+              title="PDF outline"
+              aria-label="PDF outline"
               aria-expanded={outlineOpen}
             >
-              <span>Outline</span>
+              <span>PDF outline</span>
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="6 9 12 15 18 9" /></svg>
             </button>
             <div className={`${dropdownPanelClass} max-h-[min(70vh,34rem)] w-[min(88vw,24rem)] overflow-y-auto !p-2 ${outlineOpen ? dropdownOpenClass : dropdownClosedClass}`}>
@@ -375,6 +439,48 @@ export default function ReaderPdfFloatingToolbar({
             </div>
           </div>
         )}
+
+        <button type="button" className={toolIconBtn}
+          disabled={!docReady || !toolbarMetrics.bookmarksReady || toolbarMetrics.bookmarkBusy}
+          onClick={run('togglePageBookmark')}
+          aria-label={toolbarMetrics.bookmarks?.some((bookmark) => bookmark.page === currentPage) ? 'Remove page bookmark' : 'Bookmark this page'}
+          aria-pressed={Boolean(toolbarMetrics.bookmarks?.some((bookmark) => bookmark.page === currentPage))}
+          title="Bookmark this page">
+          <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2"
+            fill={toolbarMetrics.bookmarks?.some((bookmark) => bookmark.page === currentPage) ? 'currentColor' : 'none'}>
+            <path d="M6 3h12v18l-6-4-6 4z" />
+          </svg>
+        </button>
+        <details className="reader-bookmarks-menu" onKeyDown={(event) => {
+          if (event.key !== 'Escape' || !event.currentTarget.open) return;
+          event.preventDefault(); event.stopPropagation();
+          event.currentTarget.open = false;
+          event.currentTarget.querySelector('summary').focus();
+        }}>
+          <summary>Bookmarks ({toolbarMetrics.bookmarks?.length || 0})</summary>
+          <div className="reader-bookmarks-list" aria-label="Page bookmarks">
+            {!toolbarMetrics.bookmarksReady && <p>Bookmarks unavailable.</p>}
+            {toolbarMetrics.bookmarksReady && !toolbarMetrics.bookmarks?.length && <p>No saved pages yet.</p>}
+            {toolbarMetrics.bookmarks?.map((bookmark) => (
+              <div key={bookmark.page}>
+                <button type="button" onClick={(event) => {
+                  pdfViewerRef.current?.jumpToPage?.(bookmark.page);
+                  event.currentTarget.closest('details').open = false;
+                }}>Page {bookmark.page}</button>
+                <button type="button" disabled={toolbarMetrics.bookmarkBusy}
+                  aria-label={`Remove bookmark for page ${bookmark.page}`}
+                  onClick={() => pdfViewerRef.current?.togglePageBookmark?.(bookmark.page)}>Remove</button>
+              </div>
+            ))}
+          </div>
+        </details>
+        <button type="button" className={`${toolIconBtn} reader-figure-toggle`} disabled={!docReady}
+          onClick={run('toggleFigureMode')} aria-label="Select figure for notes"
+          aria-pressed={Boolean(toolbarMetrics.figureMode)} title="Select figure for notes">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <rect x="3" y="3" width="18" height="18" rx="2" /><path d="m3 16 5-5 4 4 3-3 6 6" /><circle cx="15" cy="8" r="1" />
+          </svg>
+        </button>
 
         {onChangeNoteTemplate && (
           <div className="relative">

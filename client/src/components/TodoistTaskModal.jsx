@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import axios from 'axios'
 import { Button } from './ui/button'
 import { Input } from './ui/input'
-import { Modal, ModalContent } from './ui/modal'
+import { DialogHeader, Modal, ModalContent, ModalFooter } from './ui/modal'
 import { Select } from './ui/select'
 
 export function paperHasTodoistTask(paper) {
@@ -17,7 +17,7 @@ const PRIORITY_OPTIONS = [
   { value: '1', label: 'P4 - Normal' },
 ]
 
-export default function TodoistTaskModal({ paper, onClose, onCreated, getStatusColor, addToast, onUpdated }) {
+export default function TodoistTaskModal({ paper, onClose, onCreated, addToast, onUpdated }) {
   const [dueDate, setDueDate] = useState('')
   const [priority, setPriority] = useState('1')
   const [loadingDefaults, setLoadingDefaults] = useState(false)
@@ -74,8 +74,8 @@ export default function TodoistTaskModal({ paper, onClose, onCreated, getStatusC
       }
       onClose()
     } catch (err) {
-      const msg = err.response?.data?.error || err.message || 'Todoist request failed'
-      window.alert(msg)
+      // Same error style as everywhere else; the dialog stays open so you can fix and try again.
+      addToast?.(err.response?.data?.error || err.message || 'Todoist request failed', 'error')
     } finally {
       setSaving(false)
     }
@@ -83,34 +83,27 @@ export default function TodoistTaskModal({ paper, onClose, onCreated, getStatusC
 
   return (
     <Modal open onClose={onClose} className="max-w-md overflow-hidden animate-modal-in" scrimClassName="animate-backdrop-in" aria-labelledby="todoist-modal-title">
+        <DialogHeader
+          caption="Todoist"
+          title={isEdit ? 'Edit schedule' : 'Schedule'}
+          titleId="todoist-modal-title"
+          onClose={onClose}
+          closeDisabled={saving}
+        />
         <ModalContent className="space-y-4">
-          <div className="flex items-start justify-between gap-4">
-            <h3 id="todoist-modal-title" className="text-small font-semibold text-foreground">
-              {isEdit ? 'Edit schedule' : 'Schedule'}
-            </h3>
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={onClose}
-              className="-mt-1 text-large leading-none"
-              aria-label="Close"
-            >
-              x
-            </Button>
-          </div>
           <div>
             <div className="text-small font-medium text-foreground line-clamp-2">{paper.title}</div>
             <div className="flex items-center gap-2 mt-2">
-              <span
-                className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-very-small font-medium border ${getStatusColor(paper.status)}`}
-              >
-                {paper.status || 'queued'}
+              {/* Same status colors as Library and the Reader (index.css --status-*). */}
+              <span className="rx-status-mark" data-status={paper.status || 'queued'}>
+                <span className="rx-status-dot" />
+                <span>{paper.status || 'queued'}</span>
               </span>
               <span className="text-very-small text-muted font-mono">{paper.id}</span>
             </div>
           </div>
           {loadingDefaults ? (
-            <p className="text-very-small text-muted py-2">Loading task...</p>
+            <p className="text-very-small text-muted py-2">Loading task…</p>
           ) : (
             <>
               <div>
@@ -142,25 +135,15 @@ export default function TodoistTaskModal({ paper, onClose, onCreated, getStatusC
               </div>
             </>
           )}
-          <div className="flex gap-3 pt-1">
-            <Button
-              size="large"
-              onClick={handleSave}
-              disabled={saving || loadingDefaults}
-              className="flex-1"
-            >
-              {saving ? 'Saving...' : isEdit ? 'Update schedule' : 'Add to Todoist'}
-            </Button>
-            <Button
-              variant="ghost"
-              size="large"
-              onClick={onClose}
-              disabled={saving}
-            >
-              Cancel
-            </Button>
-          </div>
         </ModalContent>
+        <ModalFooter>
+          <Button variant="ghost" onClick={onClose} disabled={saving}>
+            Cancel
+          </Button>
+          <Button onClick={handleSave} disabled={saving || loadingDefaults}>
+            {saving ? 'Saving…' : isEdit ? 'Update schedule' : 'Add to Todoist'}
+          </Button>
+        </ModalFooter>
     </Modal>
   )
 }

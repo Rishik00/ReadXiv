@@ -43,16 +43,39 @@ router.post('/', async (req, res) => {
   }
 });
 
+// Update a collection. Any of these fields may be sent: hidden_in_library (boolean), name, description, color.
+// Fields that are left out keep their current value. Validation matches the create route above.
 router.patch('/:id', async (req, res) => {
-  if (typeof req.body?.hidden_in_library !== 'boolean') return res.status(400).json({ error: 'hidden_in_library must be a boolean.' });
+  const body = req.body || {};
+  const has = (field) => Object.prototype.hasOwnProperty.call(body, field);
+  if (has('hidden_in_library') && typeof body.hidden_in_library !== 'boolean') return res.status(400).json({ error: 'hidden_in_library must be a boolean.' });
+  const name = has('name') ? String(body.name || '').trim() : null;
+  if (has('name') && (!name || name.length > 100)) return res.status(400).json({ error: 'Enter a collection name up to 100 characters.' });
+  const color = has('color') ? String(body.color || '').trim() : null;
+  if (has('color') && !COLLECTION_COLORS.includes(color)) return res.status(400).json({ error: 'Choose a collection color from the palette.' });
+  if (!['hidden_in_library', 'name', 'description', 'color'].some(has)) return res.status(400).json({ error: 'Nothing to update.' });
   try {
     const db = await getDB();
     const existing = rows(db.exec('SELECT * FROM collections WHERE id = ?', [req.params.id]))[0];
     if (!existing) return res.status(404).json({ error: 'Collection not found' });
-    db.run("UPDATE collections SET hidden_in_library = ?, updated_at = datetime('now') WHERE id = ?", [req.body.hidden_in_library ? 1 : 0, req.params.id]);
+    const next = {
+      hidden: has('hidden_in_library') ? (body.hidden_in_library ? 1 : 0) : existing.hidden_in_library,
+      name: has('name') ? name : existing.name,
+      description: has('description') ? (String(body.description || '').trim() || null) : existing.description,
+      color: has('color') ? color : existing.color,
+    };
+    db.run(
+      "UPDATE collections SET hidden_in_library = ?, name = ?, description = ?, color = ?, updated_at = datetime('now') WHERE id = ?",
+      [next.hidden, next.name, next.description, next.color, req.params.id]
+    );
     saveDB();
-    return res.json(rows(db.exec('SELECT * FROM collections WHERE id = ?', [req.params.id]))[0]);
-  } catch (error) { return res.status(500).json({ error: error.message }); }
+    return res.json(rows(db.exec(`
+      SELECT c.*, (SELECT COUNT(*) FROM paper_collections pc WHERE pc.collection_id = c.id) AS paper_count
+      FROM collections c WHERE c.id = ?
+    `, [req.params.id]))[0]);
+  } catch (error) {
+    return res.status(error.message.includes('UNIQUE') ? 409 : 500).json({ error: error.message.includes('UNIQUE') ? 'A collection with that name already exists.' : error.message });
+  }
 });
 
 router.get('/paper/:paperId', async (req, res) => {

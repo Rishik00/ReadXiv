@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import axios from 'axios'
 import { Button } from './ui/button'
 import { Input } from './ui/input'
-import { Modal } from './ui/modal'
+import { DialogHeader, Modal, ModalFooter } from './ui/modal'
 
 export default function CollectionAssignModal({ paper, onClose, onChanged, addToast }) {
   const [collections, setCollections] = useState([])
@@ -33,9 +33,9 @@ export default function CollectionAssignModal({ paper, onClose, onChanged, addTo
   }
 
   return <Modal open onClose={onClose} aria-label="Assign paper to collection" className="max-w-lg">
-      <header className="border-b border-border px-5 py-4"><div className="font-mono text-very-small uppercase tracking-[0.14em] text-muted">Collections</div><h2 className="mt-1 text-large font-semibold text-foreground">Assign “{paper.title || paper.id}”</h2><p className="mt-1 text-small text-muted">Search a collection, then press Enter to add it.</p></header>
+      <DialogHeader caption="Collections" title={`Assign “${paper.title || paper.id}”`} description="Search a collection, then press Enter to add or remove it." onClose={onClose} />
       <div className="p-5"><Input ref={inputRef} variant="comfortable" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { event.stopPropagation(); if (event.key === 'Enter') { event.preventDefault(); assign(visible[selected]) } if (event.key === 'ArrowDown') setSelected((value) => Math.min(value + 1, visible.length - 1)); if (event.key === 'ArrowUp') setSelected((value) => Math.max(value - 1, 0)); if (event.key === 'Escape') { event.preventDefault(); onClose() } }} placeholder="Search collections" />
       <div className="mt-3 max-h-64 overflow-y-auto rounded-md border border-border/70">{loading ? <p className="p-3 text-small text-muted">Loading collections…</p> : visible.length ? visible.map((collection, index) => { const exists = assigned.includes(collection.id); return <button key={collection.id} type="button" onMouseEnter={() => setSelected(index)} onClick={() => assign(collection)} className={`flex w-full items-center justify-between px-3 py-3 text-left text-small ${index === selected ? 'bg-secondary/10' : 'hover:bg-background/70'}`}><span className="text-foreground">{collection.name}</span><span className={`font-mono text-very-small ${exists ? 'text-secondary' : 'text-muted'}`}>{exists ? 'Added' : 'Add'}</span></button> }) : <p className="p-3 text-small text-muted">No matching collection. Create one from Collections first.</p>}</div></div>
-      <footer className="flex justify-end border-t border-border px-5 py-3"><Button variant="ghost" onClick={onClose}>Close</Button></footer>
+      <ModalFooter><Button variant="ghost" onClick={onClose}>Done</Button></ModalFooter>
   </Modal>
 }

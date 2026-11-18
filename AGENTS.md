@@ -40,6 +40,7 @@ client/src/
     Settings.jsx                  integrations and application preferences
     Help.jsx                      keyboard and configuration reference
   components/
+    LatexEditorPlugin.jsx         inline/display math nodes, editing and KaTeX previews
     EditorialLanding.jsx          Home reading dashboard
     PdfViewer.jsx                 PDF.js rendering and highlights
     ReaderPdfFloatingToolbar.jsx  Reader controls
@@ -75,6 +76,21 @@ Do not rely on older planning documents for the active page list. Inspect
   with browser-only behavior.
 - Reader changes must preserve PDF rendering, highlighting, split resizing,
   notes autosave, references, and reading-session instrumentation.
+- Notes use MDXEditor's image plugin and local `/api/reader/images` upload and
+  serving routes. Raster uploads are limited to 10 MB and stored in
+  `~/.papyrus/notes/images/`; Markdown retains relative image URLs and Electron
+  resolves previews against the API server. Keep image files when copying notes.
+- Math remains Markdown `$…$` / `$$…$$`, rendered with bundled KaTeX. Equation
+  editing shows a live preview and parse errors; do not replace math font sizing
+  with the UI type scale.
+- `$$` then Enter on an empty line opens multiline math source; `$$` on a new
+  source line closes it. Preserve this alongside inline `$…$` entry.
+- PDF citation links open References using their destination text; match remote
+  entries by content, never bibliography order. Keep non-arXiv references visible
+  and retain a PDF excerpt when matching fails (`lib/pdfReferences.js`).
+- Page bookmarks use `paper_bookmarks` and `/api/reader/:id/bookmarks` (GET),
+  `/api/reader/:id/bookmarks/:page` (PUT/DELETE). Figure selection uploads a local
+  crop to the image route and appends a PDF page source link to notes.
 
 Current pages:
 

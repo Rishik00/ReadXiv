@@ -7,6 +7,12 @@ import { Suspense, lazy, useEffect, useState, useCallback, useRef } from 'react'
 import axios from 'axios'
 import Home from './pages/Home'
 import { notificationsSupported, showNotification } from './lib/notifications'
+import { isKey, isTypingTarget } from './lib/keymap'
+import { IS_IPAD } from './lib/device'
+import IpadNav from './components/IpadNav'
+import { flushPendingSaves } from './lib/pendingSaves'
+import { DEFAULT_READER_SLOTS, MAX_READER_SLOTS, useReaderSlots } from './lib/readerSlots'
+import { readingFocusActive, setReadingFocus } from './lib/readerSession'
 import {
   captureAction,
   capturePageView,
@@ -40,7 +46,12 @@ function readDesktopSession() {
 
 // Question: does this still apply? If not, explain
 // Settings button: kept in code but not in use. User will specify placement later.
-// Settings remains available through the normal navigation and Space , shortcut.
+// Settings remains available by typing “settings” in the Home Find bar.
+const clampReaderSlots = (value) => {
+  const slots = Number.parseInt(value, 10)
+  return Number.isFinite(slots) ? Math.min(Math.max(slots, 0), MAX_READER_SLOTS) : DEFAULT_READER_SLOTS
+}
+
 function parsePaperDeepLink(pathname) {
   const m = pathname.match(/^\/p\/([^/]+)\/?$/)
   if (!m) return null
@@ -91,7 +102,6 @@ function App() {
   // Question: This is....a lot of state that you're maintaining. Sure all of this is necessary? 
   // Question: actually, are we using react router? What are we doing right now for routes?
   const [page, setPage] = useState('home')
-  const [readerOrigin, setReaderOrigin] = useState('home')
   const [selectedPaper, setSelectedPaper] = useState(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [searchWorkspaceState, setSearchWorkspaceState] = useState({
@@ -101,28 +111,24 @@ function App() {
   })
   const [homeFocusNonce, setHomeFocusNonce] = useState(0)
   const [homeArxivInput, setHomeArxivInput] = useState(null)
+  // True when Home should open straight into its Add bar (from Library's empty state or Collections' a).
+  const [homeStartInAdd, setHomeStartInAdd] = useState(false)
   const [initialRouteResolved, setInitialRouteResolved] = useState(false)
   const [searchFocusNonce, setSearchFocusNonce] = useState(0)
+  const [searchLaunchId, setSearchLaunchId] = useState(0)
   const [collectionFilter, setCollectionFilter] = useState(null)
+  // The collection the Reader was opened from (its slots come from there), or null for important papers.
+  const [readerSlotCollection, setReaderSlotCollection] = useState(null)
   const [addToCollection, setAddToCollection] = useState(null)
   const [focusLibrarySearchOnMount, setFocusLibrarySearchOnMount] = useState(true)
   const [readerInitialTab, setReaderInitialTab] = useState('edit')
   const [toasts, setToasts] = useState([])
-  const [pendingG, setPendingG] = useState(false)
-  const readerRef = useRef(null)
-  /** Mirror chord flags so the next key is recognized before React re-renders (fixes Space then o). */
-  // Teach me: what is useRef() doing? 
-  const pendingGRef = useRef(false)
   const pageRef = useRef(page)
-
-  useEffect(() => {
-    if (!pendingG) return
-    const t = setTimeout(() => {
-      pendingGRef.current = false
-      setPendingG(false)
-    }, 2000)
-    return () => clearTimeout(t)
-  }, [pendingG])
+  // Back stack for Esc / browser Back: one entry per page you left, oldest first.
+  // Each entry is { page, paper, slotCollection }; paper and slotCollection are only set for reader entries.
+  const backStackRef = useRef([])
+  const selectedPaperRef = useRef(null)
+  const readerSlotCollectionRef = useRef(null)
 
   // Question: I feel uncomfortable having all of this here. Is there a better way of doing this? 
   const [externalTabs, setExternalTabs] = useState([])
@@ -147,9 +153,9 @@ function App() {
         theme: DEFAULT_THEME,
         fontFamily: DEFAULT_FONT,
         notesFontFamily: 'current',
-        homeLayout: 'list',
         defaultPdfZoom: DEFAULT_PDF_ZOOM,
         defaultReaderView: DEFAULT_READER_VIEW,
+        readerSlots: DEFAULT_READER_SLOTS,
       }
     try {
       const parsed = JSON.parse(raw)
@@ -182,6 +188,7 @@ function App() {
         defaultPdfZoom,
         defaultReaderView,
         notesFontFamily,
+        readerSlots: clampReaderSlots(currentSettings.readerSlots),
       }
     } catch {
       return {
@@ -189,7 +196,6 @@ function App() {
         theme: DEFAULT_THEME,
         fontFamily: DEFAULT_FONT,
         notesFontFamily: 'current',
-        homeLayout: 'list',
         defaultPdfZoom: DEFAULT_PDF_ZOOM,
         defaultReaderView: DEFAULT_READER_VIEW,
       }
@@ -202,6 +208,36 @@ function App() {
   useEffect(() => {
     pageRef.current = page
   }, [page])
+  useEffect(() => {
+    selectedPaperRef.current = selectedPaper
+  }, [selectedPaper])
+  useEffect(() => {
+    readerSlotCollectionRef.current = readerSlotCollection
+  }, [readerSlotCollection])
+
+  // Record the page we're leaving before going to targetPage, so Back can return to it.
+  // Home is the root and clears the stack. Going to a page that's already in the stack trims the
+  // stack back to that point first, so Back never loops (Reader -> Library -> Reader -> Library ...).
+  // Moving within the same page (a reader slot switch) records nothing.
+  const rememberWhereWeAre = useCallback((targetPage) => {
+    const current = pageRef.current
+    if (!current || current === targetPage) return
+    if (targetPage === 'home') {
+      backStackRef.current = []
+      return
+    }
+    const stack = backStackRef.current
+    const existing = stack.findIndex((entry) => entry.page === targetPage)
+    const trimmed = existing >= 0 ? stack.slice(0, existing) : stack
+    backStackRef.current = [
+      ...trimmed,
+      {
+        page: current,
+        paper: current === 'reader' ? selectedPaperRef.current : null,
+        slotCollection: current === 'reader' ? readerSlotCollectionRef.current : null,
+      },
+    ]
+  }, [])
 
   const runWithViewTransition = useCallback((update) => {
     const startViewTransition = document.startViewTransition?.bind(document)
@@ -269,6 +305,24 @@ function App() {
     return () => clearInterval(timer)
   }, [])
 
+  // Never lose unsaved notes or reading position: send them when the page is hidden or unloading
+  // (reload, browser tab close, iPad app switch), and when Electron is about to close the window.
+  // Electron waits for flushDone (up to 2 s, see electron/main.js) before it closes and stops the server.
+  useEffect(() => {
+    const flushWhenHidden = () => {
+      if (document.visibilityState === 'hidden') flushPendingSaves()
+    }
+    const flushNow = () => { flushPendingSaves() }
+    document.addEventListener('visibilitychange', flushWhenHidden)
+    window.addEventListener('pagehide', flushNow)
+    const unsubscribeElectron = window.electron?.onFlushBeforeClose?.(() => flushPendingSaves())
+    return () => {
+      document.removeEventListener('visibilitychange', flushWhenHidden)
+      window.removeEventListener('pagehide', flushNow)
+      unsubscribeElectron?.()
+    }
+  }, [])
+
   useEffect(() => {
     if (!window.electron?.onOpenExternalTab) return
     const unsubscribe = window.electron.onOpenExternalTab((url) => {
@@ -284,7 +338,8 @@ function App() {
     setActiveExternalTabId((current) => (current === id ? null : current))
   }
 
-  const navigateTo = useCallback(
+  // Switch to a top-level page without touching the back stack (Back itself uses this).
+  const showPage = useCallback(
     (target, { focusLibrarySearch = true } = {}) => {
       runWithViewTransition(() => {
         if (target === 'home') {
@@ -311,6 +366,15 @@ function App() {
     [runWithViewTransition]
   )
 
+  // Go to a page and remember where we came from.
+  const navigateTo = useCallback(
+    (target, options) => {
+      rememberWhereWeAre(target)
+      showPage(target, options)
+    },
+    [rememberWhereWeAre, showPage]
+  )
+
   const openSearch = useCallback(
     (query = '') => {
       runWithViewTransition(() => {
@@ -319,27 +383,38 @@ function App() {
           queryLength: query.length,
           source: 'openSearch',
         })
+        rememberWhereWeAre('search')
         setSearchQuery(query)
+        if (query) {
+          // A launched query replaces the saved Library query once; after that the box is the user's to edit.
+          setSearchWorkspaceState((state) => ({ ...state, query, currentPage: 1, selectedPaperId: null, listScrollTop: 0 }))
+          setSearchLaunchId((n) => n + 1)
+        }
         setPage('search')
         setFocusLibrarySearchOnMount(true)
         setSearchFocusNonce((n) => n + 1)
       })
     },
-    [runWithViewTransition]
+    [rememberWhereWeAre, runWithViewTransition]
   )
 
   const openCollectionLibrary = useCallback((collection) => {
+    rememberWhereWeAre('search')
     setCollectionFilter(collection)
     setSearchQuery('')
     setFocusLibrarySearchOnMount(false)
     setPage('search')
-  }, [])
+  }, [rememberWhereWeAre])
 
-  const openCollectionAdd = useCallback((collection) => {
+  // Go to Home with the Add bar open. With a collection, new papers also go into that collection.
+  const openAddPapers = useCallback((collection = null) => {
+    rememberWhereWeAre('home')
     setAddToCollection(collection)
+    setHomeStartInAdd(true)
     setHomeFocusNonce((value) => value + 1)
     setPage('home')
-  }, [])
+  }, [rememberWhereWeAre])
+  const openCollectionAdd = openAddPapers
 
   // Teach me: how does UseCallBack work? why do we have multiple callbacks doing these things and why do we not have a utils.js file or something or a callbacks.js to store all the callbacks throughout the app (assuming there are more)
   const openPaper = useCallback(
@@ -352,151 +427,67 @@ function App() {
           paperTitle: paper.title,
           initialTab,
         })
-        // remember where we came from so the reader can take us back
+        // A slot switch (reader -> reader) keeps the back stack as it is.
         if (pageRef.current && pageRef.current !== 'reader') {
-          setReaderOrigin(pageRef.current)
+          rememberWhereWeAre('reader')
+          setReaderSlotCollection(pageRef.current === 'search' ? collectionFilter : null)
         }
         setSelectedPaper(paper)
         setReaderInitialTab(initialTab)
         setPage('reader')
       })
     },
-    [runWithViewTransition]
+    [collectionFilter, rememberWhereWeAre, runWithViewTransition]
   )
 
-  const navigateBack = useCallback(() => {
-    if (page === 'reader') {
-      // Preserve the selected Library row as the return target instead of
-      // forcing focus back into the Library search input.
-      navigateTo(readerOrigin || 'home', { focusLibrarySearch: false })
-      return
-    }
+  const readerSlots = useReaderSlots({
+    active: page === 'reader',
+    collection: readerSlotCollection,
+    cap: settings.readerSlots ?? DEFAULT_READER_SLOTS,
+    // Refetch when the open paper changes or is starred / finished, since that changes who holds a slot.
+    refreshKey: `${selectedPaper?.id}:${selectedPaper?.status}:${selectedPaper?.important}`,
+  })
 
-    if (page === 'search' || page === 'settings' || page === 'help') {
-      navigateTo('home')
+  // One step back: pop the last page off the back stack, or go Home when it's empty.
+  // Returning to the Reader reopens the paper you left (the Reader always reopens in your last layout).
+  // Returning to Library keeps the selected row instead of focusing the search box.
+  const navigateBack = useCallback(() => {
+    if (pageRef.current === 'home') return
+    const entry = backStackRef.current[backStackRef.current.length - 1]
+    backStackRef.current = backStackRef.current.slice(0, -1)
+    if (!entry || entry.page === 'home') {
+      showPage('home')
+    } else if (entry.page === 'reader' && entry.paper) {
+      runWithViewTransition(() => {
+        setReaderSlotCollection(entry.slotCollection || null)
+        setSelectedPaper(entry.paper)
+        setPage('reader')
+      })
+    } else {
+      showPage(entry.page, { focusLibrarySearch: false })
     }
-  }, [navigateTo, page, readerOrigin])
+  }, [runWithViewTransition, showPage])
+  const navigateBackRef = useRef(navigateBack)
+  useEffect(() => {
+    navigateBackRef.current = navigateBack
+  }, [navigateBack])
 
   // Review: holy fuck this is....a VERY LARGE effect call. Is this normal? Any way we can simplify this? 
   // I think i see a way, everything inside every branch looks like it can be made into a function and then we can do switch case statements to make our lives easier. 
 
   // Teach me: how does UseEffect work? How does anything in the hook system work? 
+  // Only the app-wide keys live here (see lib/keymap.js); each page handles its own.
   useEffect(() => {
     const onKeyDown = (event) => {
-      const tag = document.activeElement?.tagName?.toLowerCase()
-      const isInputFocused = tag === 'input' || tag === 'textarea' || document.activeElement?.isContentEditable
-
-      if (event.key === 'Escape') {
-        pendingGRef.current = false
-        setPendingG(false)
-        if (!isInputFocused && page === 'reader') {
-          event.preventDefault()
-          navigateBack()
-        } else if (!isInputFocused && (page === 'settings' || page === 'help' || page === 'collections')) {
-          event.preventDefault()
-          navigateBack()
-        }
-        return
-      }
-
-      if (pendingGRef.current) {
-        const k = event.key.toLowerCase()
-        if (k === 'h') {
-          event.preventDefault()
-          navigateTo('home')
-          pendingGRef.current = false
-          setPendingG(false)
-        } else if (k === 'l') {
-          event.preventDefault()
-          navigateTo('search')
-          pendingGRef.current = false
-          setPendingG(false)
-        } else if (page === 'reader' && k === '1') {
-          event.preventDefault()
-          readerRef.current?.setReaderView?.('pdf')
-          pendingGRef.current = false
-          setPendingG(false)
-        } else if (page === 'reader' && k === '2') {
-          event.preventDefault()
-          readerRef.current?.setReaderView?.('split')
-          pendingGRef.current = false
-          setPendingG(false)
-        } else if (page === 'reader' && k === '3') {
-          event.preventDefault()
-          readerRef.current?.setReaderView?.('notes')
-          pendingGRef.current = false
-          setPendingG(false)
-        } else if (k === ',') {
-          event.preventDefault()
-          navigateTo('settings')
-          pendingGRef.current = false
-          setPendingG(false)
-        } else if (k === 'c') {
-          event.preventDefault()
-          navigateTo('collections')
-          pendingGRef.current = false
-          setPendingG(false)
-        } else if (k === 'p') {
-          event.preventDefault()
-          setPage('help')
-          pendingGRef.current = false
-          setPendingG(false)
-        } else if (k === 'b' && page === 'reader') {
-          event.preventDefault()
-          readerRef.current?.togglePdfDarkMode?.()
-          pendingGRef.current = false
-          setPendingG(false)
-        } else if (k === 'm' && page === 'reader') {
-          event.preventDefault()
-          readerRef.current?.maximizePdf?.()
-          pendingGRef.current = false
-          setPendingG(false)
-        } else if (k === 'n' && page === 'reader') {
-          event.preventDefault()
-          readerRef.current?.minimizePdf?.()
-          pendingGRef.current = false
-          setPendingG(false)
-        } else if (k === 'o' && page === 'reader') {
-          event.preventDefault()
-          readerRef.current?.toggleReaderToolbarExpanded?.()
-          pendingGRef.current = false
-          setPendingG(false)
-        } else if (k === 't' && page === 'reader') {
-          event.preventDefault()
-          readerRef.current?.openPdfPageJumpMenu?.()
-          pendingGRef.current = false
-          setPendingG(false)
-        } else {
-          pendingGRef.current = false
-          setPendingG(false)
-        }
-        return
-      }
-
-      if (
-        event.key.toLowerCase() === 'g' &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        !event.altKey &&
-        !isInputFocused
-      ) {
+      if (event.defaultPrevented || isTypingTarget()) return
+      // Home and Library handle these keys themselves (on Home, l is a command; in Library, l moves focus).
+      if (page === 'home' || page === 'search') return
+      if (isKey(event, 'global', 'back') && (page === 'reader' || page === 'settings' || page === 'help' || page === 'collections')) {
         event.preventDefault()
         navigateBack()
-        return
-      }
-
-      // Question: what is this doing? 
-      if (event.key === ' ' && !event.ctrlKey && !event.metaKey && !event.altKey && !isInputFocused) {
-        event.preventDefault()
-        pendingGRef.current = true
-        setPendingG(true)
-        return
-      }
-
-      if ((event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'k') || (event.ctrlKey && event.key.toLowerCase() === 'k')) {
+      } else if (isKey(event, 'global', 'library')) {
         event.preventDefault()
         navigateTo('search')
-        return
       }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -504,13 +495,19 @@ function App() {
   }, [navigateBack, navigateTo, page])
 
   // Question: again, why not store this in a callbacks.js? 
-  const addToast = useCallback((message, type = 'info') => {
-    const id = createClientId()
-    setToasts((prev) => [...prev, { id, message, type }])
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id))
-    }, 2600)
+  // Toasts: the one place actions report back (success, info, error). Errors stay up longer than
+  // successes, long messages get extra time to read, and clicking a toast dismisses it early.
+  const dismissToast = useCallback((id) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id))
   }, [])
+  const addToast = useCallback((message, type = 'info') => {
+    if (!message) return
+    const id = createClientId()
+    const baseMs = type === 'error' ? 6000 : 2600
+    const durationMs = baseMs + Math.max(0, String(message).length - 60) * 40
+    setToasts((prev) => [...prev, { id, message, type, durationMs }])
+    setTimeout(() => dismissToast(id), durationMs)
+  }, [dismissToast])
 
   const openPaperById = useCallback(
     async (id, { page: requestedPage } = {}) => {
@@ -582,69 +579,54 @@ function App() {
     }
   }, [openPaperById])
 
+  // Keep the address bar showing the current page (for reload and deep links), without adding history
+  // entries. Paths: /p/<id> for the Reader, /library for Library, / for everything else.
+  const currentPathRef = useRef(window.location.pathname)
   useEffect(() => {
+    if (!initialRouteResolved) return
+    const target = page === 'reader' && selectedPaper?.id
+      ? readerPathForPaperId(selectedPaper.id)
+      : page === 'search' ? '/library' : '/'
+    currentPathRef.current = target
+    if (window.location.pathname !== target) window.history.replaceState({ readxiv: page }, '', target)
+  }, [initialRouteResolved, page, selectedPaper?.id])
+
+  // Browser Back (mouse back button, browser button, iPad swipe) does the same as Esc: one step back in
+  // the app. We keep one spare history entry on top; when Back uses it up, we put it back and step back.
+  useEffect(() => {
+    window.history.pushState({ readxiv: 'back-guard' }, '', window.location.pathname)
     const onPop = () => {
-      const id = parsePaperDeepLink(window.location.pathname)
-      if (id) openPaperById(id)
-      else {
-        const arxivId = parseArxivDeepLink(window.location.pathname)
-        if (arxivId) {
-          runWithViewTransition(() => {
-            setHomeArxivInput(`https://arxiv.org/abs/${arxivId}`)
-            setPage('home')
-            setSelectedPaper(null)
-          })
-        } else if (isLibraryPath(window.location.pathname)) {
-          runWithViewTransition(() => {
-            setPage('search')
-            setSelectedPaper(null)
-            setFocusLibrarySearchOnMount(true)
-            setSearchFocusNonce((n) => n + 1)
-          })
-        } else if (isDashboardPath(window.location.pathname)) {
-          runWithViewTransition(() => {
-            setPage('home')
-            setSelectedPaper(null)
-          })
-        } else {
-          runWithViewTransition(() => {
-            setPage('home')
-            setSelectedPaper(null)
-          })
-        }
-      }
+      window.history.pushState({ readxiv: 'back-guard' }, '', currentPathRef.current)
+      navigateBackRef.current()
     }
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
-  }, [openPaperById, runWithViewTransition])
+  }, [])
 
+  // F11 outside the Reader just toggles full screen (in the Reader it toggles focus mode; Reader.jsx).
+  // Leaving the Reader always ends focus mode, so other pages never open stuck in full screen.
+  useEffect(() => window.electron?.onF11?.(() => {
+    if (pageRef.current !== 'reader') window.electron.windowControls?.toggleFullScreen?.()
+  }), [])
   useEffect(() => {
-    if (page === 'reader' && selectedPaper?.id) {
-      const target = readerPathForPaperId(selectedPaper.id)
-      if (window.location.pathname !== target) {
-        const swapWithinReader = window.location.pathname.startsWith('/p/')
-        if (swapWithinReader) {
-          window.history.replaceState({ readxiv: 'reader', id: selectedPaper.id }, '', target)
-        } else {
-          window.history.pushState({ readxiv: 'reader', id: selectedPaper.id }, '', target)
-        }
-      }
-    } else if (page === 'search') {
-      if (!isLibraryPath(window.location.pathname)) {
-        window.history.pushState({ readxiv: 'library' }, '', '/library')
-      } else if (window.location.pathname.startsWith('/search')) {
-        window.history.replaceState({ readxiv: 'library' }, '', '/library')
-      }
-    } else if (page === 'home' && isDashboardPath(window.location.pathname)) {
-      window.history.replaceState(null, '', '/')
-    } else if (page === 'home' && parseArxivDeepLink(window.location.pathname)) {
-      window.history.replaceState(null, '', '/')
-    } else if (page !== 'reader' && window.location.pathname.startsWith('/p/')) {
-      window.history.replaceState(null, '', '/')
-    } else if (page !== 'search' && isLibraryPath(window.location.pathname)) {
-      window.history.replaceState(null, '', '/')
+    if (page !== 'reader' && readingFocusActive()) setReadingFocus(false)
+  }, [page])
+
+  // Warm up the Reader while you're elsewhere: once the app is idle, load the Reader's code (pdf.js +
+  // notes editor) and start the shared pdf.js worker, so even the first paper you open shows up fast.
+  useEffect(() => {
+    if (!initialRouteResolved) return undefined
+    const warmUpReader = () => {
+      import('./pages/Reader').catch(() => {})
+      import('./lib/pdfWorker').then(({ getSharedPdfWorker }) => getSharedPdfWorker()).catch(() => {})
     }
-  }, [page, selectedPaper?.id])
+    if (typeof window.requestIdleCallback === 'function') {
+      const handle = window.requestIdleCallback(warmUpReader, { timeout: 4000 })
+      return () => window.cancelIdleCallback(handle)
+    }
+    const timer = setTimeout(warmUpReader, 1500)
+    return () => clearTimeout(timer)
+  }, [initialRouteResolved])
 
   useEffect(() => {
     if (!initialRouteResolved || !window.electron?.isElectron) return
@@ -682,30 +664,6 @@ function App() {
     return () => cancelAnimationFrame(id)
   }, [initialRouteResolved, page, selectedPaper?.id])
 
-  // Question: what is chordHint? 
-  const chordCommands = pendingG
-    ? page === 'reader'
-      ? [
-          ['h', 'Home'],
-          ['l', 'Library'],
-          ['r', 'Recent'],
-          [',', 'Settings'],
-          ['p', 'Help'],
-          ['c', 'Collections'],
-          ['1/2/3', 'Views'],
-          ['b', 'Dark'],
-          ['t', 'Page'],
-        ]
-      : [
-          ['h', 'Home'],
-          ['l', 'Library'],
-          ['r', 'Recent'],
-          [',', 'Settings'],
-          ['p', 'Help'],
-          ['c', 'Collections'],
-        ]
-    : null
-
   // Question: is this how good react codebases do? directly just return the HTML file? 
   return (
     <div className="flex min-h-screen text-foreground font-sans">
@@ -737,66 +695,46 @@ function App() {
           </div>
         </>
       )}
-      <div className="fixed bottom-5 right-5 z-50 flex w-[min(92vw,20rem)] flex-col-reverse gap-2 pointer-events-none">
-        {toasts.map((toast) => (
-          <div
-            key={toast.id}
-            className="pointer-events-auto rounded-xl shadow-2xl animate-toast-in overflow-hidden"
-            style={{ background: 'var(--foreground)', color: 'var(--background)' }}
-          >
-            <div className="flex items-center gap-2.5 px-4 py-3">
-              <span className="text-small shrink-0" style={{ opacity: 0.5 }}>
-                {toast.type === 'success' ? '✓' : toast.type === 'error' ? '✕' : '·'}
-              </span>
-              <span className="text-small font-medium leading-snug">{toast.message}</span>
-            </div>
-            <div
-              className="h-[2px] w-full animate-toast-progress origin-left"
-              style={{ background: 'var(--background)', opacity: 0.15 }}
-            />
-          </div>
-        ))}
-      </div>
-      {chordCommands && (
-        <div className="pointer-events-none fixed bottom-5 left-1/2 z-50 -translate-x-1/2">
-          <div
-            className="flex max-w-[calc(100vw-2rem)] items-center gap-2 rounded-lg border px-2.5 py-2 shadow-2xl"
-            style={{
-              borderColor: 'color-mix(in srgb, var(--foreground) 14%, var(--border))',
-              background: 'color-mix(in srgb, var(--surface) 96%, var(--background))',
-            }}
-          >
-            <span
-              className="rounded-md border px-2 py-1 text-very-small font-bold uppercase tracking-[0.08em]"
-              style={{
-                borderColor: 'color-mix(in srgb, var(--secondary) 40%, var(--border))',
-                color: 'var(--foreground)',
-                background: 'color-mix(in srgb, var(--secondary) 9%, transparent)',
-              }}
-            >
-              Space
-            </span>
-            <span style={{ width:1, height:22, background:'var(--border)' }} />
-            <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto">
-              {chordCommands.map(([key, label]) => (
-                <span
-                  key={`${key}-${label}`}
-                  className="flex shrink-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-very-small"
-                  style={{ color:'color-mix(in srgb, var(--foreground) 78%, transparent)' }}
-                >
-                  <span
-                    className="font-mono font-bold"
-                    style={{ color:'var(--foreground)' }}
-                  >
-                    {key}
-                  </span>
-                  <span>{label}</span>
-                </span>
-              ))}
-            </div>
-          </div>
-        </div>
+      {/* In the Reader these buttons live in the PDF toolbar instead (see Reader.jsx). */}
+      {IS_IPAD && page !== 'reader' && (
+        <IpadNav
+          page={page}
+          onBack={navigateBack}
+          onHome={() => navigateTo('home')}
+          onLibrary={() => navigateTo('search')}
+        />
       )}
+      {/* Toasts sit above every other layer (dialogs, Home's import panel), so feedback is never hidden.
+          Error toasts get the danger color so they can't be mistaken for success. */}
+      <div className="app-toasts fixed bottom-5 right-5 z-[1100] flex w-[min(92vw,22rem)] flex-col-reverse gap-2 pointer-events-none">
+        {toasts.map((toast) => {
+          const isError = toast.type === 'error'
+          return (
+            <button
+              type="button"
+              key={toast.id}
+              role={isError ? 'alert' : 'status'}
+              onClick={() => dismissToast(toast.id)}
+              title="Dismiss"
+              className="pointer-events-auto rounded-xl shadow-2xl animate-toast-in overflow-hidden text-left"
+              style={isError
+                ? { background: 'color-mix(in srgb, var(--danger) 22%, var(--surface-1))', color: 'var(--text)', border: '1px solid color-mix(in srgb, var(--danger) 60%, transparent)' }
+                : { background: 'var(--foreground)', color: 'var(--background)' }}
+            >
+              <div className="flex items-center gap-2.5 px-4 py-3">
+                <span className="text-small shrink-0" style={isError ? { color: 'var(--danger)' } : { opacity: 0.5 }}>
+                  {toast.type === 'success' ? '✓' : isError ? '✕' : '·'}
+                </span>
+                <span className="text-small font-medium leading-snug">{toast.message}</span>
+              </div>
+              <div
+                className="h-[2px] w-full animate-toast-progress origin-left"
+                style={{ background: isError ? 'var(--danger)' : 'var(--background)', opacity: isError ? 0.5 : 0.15, animationDuration: `${toast.durationMs}ms` }}
+              />
+            </button>
+          )
+        })}
+      </div>
 
       <main className={`app-main flex-1 overflow-auto relative flex flex-col min-w-0 ${page === 'reader' ? 'group' : ''}`}>
         {externalTabs.length > 0 && (
@@ -843,6 +781,8 @@ function App() {
               openPaper={openPaper}
               focusNonce={homeFocusNonce}
               initialArxivInput={homeArxivInput}
+              startInAdd={homeStartInAdd}
+              onStartInAddConsumed={() => setHomeStartInAdd(false)}
               onInitialArxivInputConsumed={() => setHomeArxivInput(null)}
               addToast={addToast}
               onSearchQuery={openSearch}
@@ -856,14 +796,17 @@ function App() {
                 <div className="h-2 w-48 rounded-full overflow-hidden bg-surface">
                   <div className="h-full w-1/3 skeleton-shimmer" />
                 </div>
-                <span className="text-small text-muted uppercase tracking-widest">Loading library...</span>
+                <span className="text-small text-muted uppercase tracking-widest">Loading library…</span>
               </div>
             }>
               <SearchWorkbench
                 initialQuery={searchQuery}
+                queryLaunchId={searchLaunchId}
                 focusNonce={searchFocusNonce}
                 focusOnMount={focusLibrarySearchOnMount}
                 setPage={navigateTo}
+                onBack={navigateBack}
+                onAddPapers={openAddPapers}
                 openPaper={openPaper}
                 addToast={addToast}
                 workspaceState={searchWorkspaceState}
@@ -883,7 +826,8 @@ function App() {
               </div>
             }>
               <Reader
-                ref={readerRef}
+                // A fresh Reader per paper: switching slots must not carry one paper's state into another.
+                key={selectedPaper?.id}
                 paper={selectedPaper}
                 setSelectedPaper={setSelectedPaper}
                 setPage={setPage}
@@ -891,6 +835,11 @@ function App() {
                 initialTab={readerInitialTab}
                 addToast={addToast}
                 onExit={navigateBack}
+                onHome={() => navigateTo('home')}
+                onLibrary={() => navigateTo('search')}
+                slots={readerSlots}
+                slotSourceName={readerSlotCollection?.name || 'Important'}
+                onOpenSlot={openPaper}
               />
             </Suspense>
           )}

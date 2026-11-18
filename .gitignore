@@ -9,8 +9,10 @@ client/dist/
 build/
 release/
 .perf/
+.tmp/
 library design/
 design_prototypes/
+product_feedback/
 # Environment
 .env
 .env.local

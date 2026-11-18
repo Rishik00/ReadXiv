@@ -78,11 +78,7 @@
     },
     "files": [
       "electron/**",
-      "client/dist/**",
-      "server/**"
-    ],
-    "asarUnpack": [
-      "server/**"
+      "client/dist/**"
     ],
     "win": {
       "target": "nsis"
@@ -93,6 +89,21 @@
     },
     "linux": {
       "target": "AppImage"
-    }
+    },
+    "extraResources": [
+      {
+        "from": "server",
+        "to": "server",
+        "filter": [
+          "**/*",
+          "!**/*.test.js",
+          "!.env*"
+        ]
+      },
+      {
+        "from": "client/dist",
+        "to": "client/dist"
+      }
+    ]
   }
 }

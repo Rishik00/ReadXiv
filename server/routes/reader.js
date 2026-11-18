@@ -1,6 +1,7 @@
 import express from 'express';
 import fs from 'fs-extra';
 import path from 'path';
+import multer from 'multer';
 import { getDB, saveDB, PAPYRUS_DIR } from '../db.js';
 import { fetchReferencesFromSemanticScholar } from '../semanticScholarReferences.mjs';
 import { ensureArxivPaperReady } from './arxiv.js';
@@ -24,6 +25,40 @@ async function resolvePdfPathForPaper(paper) {
 import { randomUUID } from 'crypto';
 
 const router = express.Router();
+
+// Keep note images outside Markdown so autosave stays small. Only raster image
+// bytes are served, using generated names rather than user-supplied file paths.
+const noteImagesDir = path.join(PAPYRUS_DIR, 'notes', 'images');
+const imageUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1 } });
+
+router.post('/images', (req, res) => {
+  imageUpload.single('image')(req, res, async (uploadError) => {
+    if (uploadError) return res.status(400).json({ error: 'Choose an image smaller than 10 MB.' });
+    const bytes = req.file?.buffer;
+    if (!bytes) return res.status(400).json({ error: 'Choose an image to upload.' });
+    const extension = bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ? 'png'
+      : bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255 ? 'jpg'
+      : ['GIF87a', 'GIF89a'].includes(bytes.subarray(0, 6).toString()) ? 'gif'
+      : bytes.subarray(0, 4).toString() === 'RIFF' && bytes.subarray(8, 12).toString() === 'WEBP' ? 'webp' : null;
+    if (!extension) return res.status(400).json({ error: 'Use a PNG, JPEG, GIF, or WebP image.' });
+    try {
+      const filename = `${randomUUID()}.${extension}`;
+      await fs.ensureDir(noteImagesDir);
+      await fs.writeFile(path.join(noteImagesDir, filename), bytes);
+      return res.json({ url: `/api/reader/images/${filename}` });
+    } catch (error) {
+      return res.status(500).json({ error: 'Could not save the image.' });
+    }
+  });
+});
+
+router.get('/images/:filename', (req, res) => {
+  if (!/^[a-f0-9-]{36}\.(png|jpg|gif|webp)$/.test(req.params.filename)) return res.sendStatus(404);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.sendFile(path.join(noteImagesDir, req.params.filename), (error) => {
+    if (error && !res.headersSent) res.sendStatus(error.statusCode || 500);
+  });
+});
 
 function rowToObject(row, columns) {
   const obj = {};
@@ -200,6 +235,41 @@ router.put('/:id/notes', async (req, res) => {
   } catch (error) {
     return res.status(500).json({ error: error.message });
   }
+});
+
+// Bookmarks live in the library database so they are shared across devices and
+// included in database backups. Repeated saves/removals are safe to retry.
+router.get('/:id/bookmarks', async (req, res) => {
+  try {
+    if (!(await getPaperById(req.params.id))) return res.status(404).json({ error: 'Paper not found' });
+    const db = await getDB();
+    const result = db.exec('SELECT page, created_at FROM paper_bookmarks WHERE paper_id = ? ORDER BY page', [req.params.id]);
+    return res.json(result.length ? result[0].values.map((row) => rowToObject(row, result[0].columns)) : []);
+  } catch (error) { return res.status(500).json({ error: error.message }); }
+});
+
+router.put('/:id/bookmarks/:page', async (req, res) => {
+  const page = Number(req.params.page);
+  if (!Number.isSafeInteger(page) || page < 1 || page > 100000) return res.status(400).json({ error: 'Page must be a positive whole number.' });
+  try {
+    if (!(await getPaperById(req.params.id))) return res.status(404).json({ error: 'Paper not found' });
+    const db = await getDB();
+    db.run('INSERT OR IGNORE INTO paper_bookmarks (paper_id, page) VALUES (?, ?)', [req.params.id, page]);
+    saveDB();
+    return res.json({ page });
+  } catch (error) { return res.status(500).json({ error: error.message }); }
+});
+
+router.delete('/:id/bookmarks/:page', async (req, res) => {
+  const page = Number(req.params.page);
+  if (!Number.isSafeInteger(page) || page < 1 || page > 100000) return res.status(400).json({ error: 'Page must be a positive whole number.' });
+  try {
+    if (!(await getPaperById(req.params.id))) return res.status(404).json({ error: 'Paper not found' });
+    const db = await getDB();
+    db.run('DELETE FROM paper_bookmarks WHERE paper_id = ? AND page = ?', [req.params.id, page]);
+    saveDB();
+    return res.json({ success: true });
+  } catch (error) { return res.status(500).json({ error: error.message }); }
 });
 
 router.get('/:id/highlights', async (req, res) => {

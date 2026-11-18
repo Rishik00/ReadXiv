@@ -78,6 +78,7 @@ export async function initDB() {
   fs.ensureDirSync(path.join(PAPYRUS_DIR, 'pdfs'));
   fs.ensureDirSync(path.join(PAPYRUS_DIR, 'offline'));
   fs.ensureDirSync(path.join(PAPYRUS_DIR, 'notes'));
+  removeStaleTempFiles();
 
   // Initialize sql.js
   if (!SQL) {
@@ -173,6 +174,15 @@ export async function initDB() {
     CREATE INDEX IF NOT EXISTS idx_paper_collections_collection ON paper_collections(collection_id);
   `);
 
+  // Idempotent migration: one saved bookmark per paper page, also removed when
+  // its paper is deleted. Existing libraries gain the table on their next start.
+  db.run(`CREATE TABLE IF NOT EXISTS paper_bookmarks (
+    paper_id TEXT NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
+    page INTEGER NOT NULL CHECK (page > 0),
+    created_at TEXT DEFAULT (datetime('now')),
+    PRIMARY KEY (paper_id, page)
+  )`);
+
   // Lightweight migration for existing DBs that were created before
   // `last_accessed_at` existed.
   const tableInfo = db.exec("PRAGMA table_info(papers)");
@@ -262,6 +272,30 @@ export async function initDB() {
 
   console.log(`📦 Database initialized at ${DB_PATH}`);
   return db;
+}
+
+function isProcessAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === 'EPERM';
+  }
+}
+
+// saveDB() leaves papyrus.db.tmp-<pid> behind only if its process was killed mid-write.
+function removeStaleTempFiles() {
+  const prefix = `${path.basename(DB_PATH)}.tmp-`;
+  for (const name of fs.readdirSync(PAPYRUS_DIR)) {
+    if (!name.startsWith(prefix)) continue;
+    const pid = Number(name.slice(prefix.length));
+    if (pid === process.pid || (Number.isInteger(pid) && isProcessAlive(pid))) continue;
+    try {
+      fs.removeSync(path.join(PAPYRUS_DIR, name));
+    } catch (err) {
+      console.warn(`Could not remove stale temp file ${name}:`, err.message);
+    }
+  }
 }
 
 export function saveDB() {

@@ -1,69 +1,13 @@
 import { PageHeader, PageShell } from '../components/ui/page-shell'
+import { displayKey, KEYMAP } from '../lib/keymap'
 
 export default function Help() {
-  const sections = [
-    {
-      title: 'Navigation',
-      items: [
-        ['Ctrl+K', 'Open Library'],
-        ['Space h', 'Go home'],
-        ['Space l', 'Open Library'],
-        ['Space ,', 'Go to Settings'],
-        ['Space p', 'Open Help'],
-        ['g', 'Go back (outside text inputs and notes)'],
-        ['t', 'On home: toggle the desk between Reading and Stats'],
-        ['/', 'On home: open the slash command menu'],
-        ['Esc', 'Close overlay or go back one surface'],
-      ],
-    },
-    {
-      title: 'Library',
-      items: [
-        ['Home: /library', 'Launch Library with an optional query'],
-        ['Home: /search', 'Alias for Library'],
-        ['j / k', 'Move result selection'],
-        ['Arrow keys', 'Move selection or switch panels'],
-        ['Enter / o', 'Open selected paper in the reader'],
-        ['Tab', 'Toggle the actions rail'],
-        ['h / l', 'Move focus between results, details, and actions'],
-        ['b', 'Open the selected paper in your system browser'],
-        ['n', 'Open the selected paper’s published notes'],
-        ['r / s / d / f / Backspace', 'Important, status, schedule, offline, delete on the selected paper'],
-        ['[ / ]', 'Previous / next result page'],
-      ],
-    },
-    {
-      title: 'Reader',
-      items: [
-        ['Ctrl+Shift+M', 'Toggle PDF / notes panel'],
-        ['Space 1 / 2 / 3', 'PDF only, split, notes only'],
-        ['Space m / n', 'Maximize or minimize PDF panel'],
-        ['Space o', 'Toggle reader floating toolbar'],
-        ['Space t', 'Open PDF page jump menu'],
-        ['Space b', 'Toggle PDF dark mode'],
-        ['Ctrl+Shift+C', 'Copy paper link'],
-        ['Ctrl+Shift+S', 'Copy current page to clipboard'],
-      ],
-    },
-    {
-      title: 'Collections',
-      items: [
-        ['Arrow keys', 'Choose a collection'],
-        ['Enter', 'Open the selected collection in Library'],
-        ['a', 'Add papers to the selected collection'],
-        ['h', 'Hide or show the selected collection’s papers in Library'],
-      ],
-    },
-    {
-      title: 'Notes',
-      items: [
-        ['Ctrl+Shift+B', 'Bold'],
-        ['Ctrl+Shift+1 / 2', 'Heading 1 / 2'],
-        ['Ctrl+Shift+L', 'List item'],
-        ['Ctrl+Shift+K', 'Inline code'],
-      ],
-    },
-  ]
+  // Rendered from the same keymap the handlers use, so this page can't list a key that doesn't work.
+  const sections = Object.values(KEYMAP).map((section) => ({
+    title: section.title,
+    note: section.note,
+    items: Object.values(section.bindings).map((binding) => [binding.display || binding.keys.map(displayKey).join(' / '), binding.label]),
+  }))
 
   return (
     <PageShell width="small">
@@ -88,6 +32,7 @@ export default function Help() {
                 </div>
               ))}
             </div>
+            {section.note && <p className="mt-3 text-small text-muted">{section.note}</p>}
           </div>
         ))}
       </div>
@@ -103,8 +48,8 @@ export default function Help() {
       </div>
 
       <p className="mt-12 text-small text-muted">
-        From Home, Library, and other pages outside the reader, press{' '}
-        <kbd className="px-1.5 py-0.5 rounded bg-border font-mono text-small">Space p</kbd> to open Help.
+        From Home, press{' '}
+        <kbd className="px-1.5 py-0.5 rounded bg-border font-mono text-small">?</kbd> to open Help.
       </p>
     </PageShell>
   )

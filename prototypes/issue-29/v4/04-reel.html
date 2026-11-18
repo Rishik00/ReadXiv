@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en" class="snap"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>04 Reel · ReadXiv</title>
+<link rel="stylesheet" href="v4.css">
+<style>
+  main { transition: opacity var(--slow), filter var(--slow); }
+  body.searching main { opacity: .25; filter: blur(4px); }
+  .find { text-align: center; align-content: center; }
+  .find h1 { max-width: 980px; margin: 18px auto 0; font: 430 clamp(44px, 6vw, 82px)/1.03 var(--serif); letter-spacing: -.05em; }
+  .slot { height: 56px; margin: 46px auto 0; }
+
+  /* Bar: two capsules, one per intent. The one you call expands; the other shrinks to a dot. */
+  .dock { position: fixed; z-index: 30; left: 50%; top: 0; width: min(640px, calc(100vw - 48px)); transform: translateX(-50%); transition: width 520ms var(--ease); }
+  body.gliding .dock { transition: top 520ms var(--ease), width 520ms var(--ease); }
+  body.docked .dock { width: min(520px, calc(100vw - 360px)); }
+  body.docked .other { flex-basis: 184px; }
+  body.docked .cmp-hint { display: none; }
+  body.docked .dock[data-active="true"] { width: min(640px, calc(100vw - 48px)); }
+  .twin { display: flex; align-items: flex-start; gap: 10px; }
+  .twin > [data-cmp] { flex: 1; min-width: 0; transition: flex 460ms var(--ease); }
+  .other { flex: 0 0 38%; height: 56px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 12px 0 20px; border: 1px solid var(--line2); border-radius: 28px; background: #0a0a0ae6; color: var(--muted); font: 14px var(--mono); cursor: pointer; overflow: hidden; white-space: nowrap; transition: flex-basis 460ms var(--ease), padding 460ms var(--ease), height 520ms var(--ease), color var(--fast); }
+  .other:hover { color: var(--ink); }
+  .other .g { font: 20px/1 var(--serif); }
+  .dock[data-active="true"] .other { flex-basis: 56px; padding: 0 0 0 17px; }
+  .dock[data-active="true"] .other .w { opacity: 0; }
+  .cmp-field { height: 56px; padding: 0 12px 0 20px; border: 1px solid var(--line3); border-radius: 28px; background: #0a0a0ae6; backdrop-filter: blur(10px); transition: border-color var(--fast), border-radius 420ms var(--ease), height 520ms var(--ease); }
+  .cmp-field:focus-within { border-color: var(--ink); }
+  .cmp-mode { font-size: 0; width: 20px; }
+  .cmp-mode::before { content: '⌕'; font: 20px/1 var(--serif); color: var(--muted); }
+  .cmp[data-mode="add"] .cmp-mode::before { content: '+'; color: var(--ink); }
+  .cmp[data-mode="add"] .cmp-field { height: auto; min-height: 56px; align-items: flex-start; padding-top: 16px; padding-bottom: 16px; border-radius: 20px; }
+  .cmp-input { font: 14px var(--mono); }
+  .cmp-area { font: 14px/1.7 var(--mono); }
+  .cmp-out { position: absolute; left: 0; width: min(640px, calc(100vw - 48px)); top: calc(100% + 10px); padding: 6px; border: 1px solid var(--line2); border-radius: 18px; background: #0b0b0bf2; backdrop-filter: blur(16px); box-shadow: 0 30px 80px #000; }
+  body.docked .cmp-field, body.docked .other { height: 44px; }
+
+  /* Reel scenes */
+  .reel { width: min(1080px, 100%); position: relative; }
+  .reel > * { transition: opacity 600ms var(--ease), transform 600ms var(--ease); }
+  .scene:not(.on) .reel > * { opacity: 0; transform: translateY(14px); }
+  .reel > *:nth-child(2) { transition-delay: 60ms; } .reel > *:nth-child(3) { transition-delay: 110ms; } .reel > *:nth-child(4) { transition-delay: 160ms; }
+  .ghost { position: absolute; right: -20px; top: -70px; font: 300 260px/1 var(--serif); letter-spacing: -.06em; color: transparent; -webkit-text-stroke: 1px #1f1f1f; pointer-events: none; }
+  .reel .label span { color: var(--faint); margin-left: 14px; }
+  .reel h2 { position: relative; margin-top: 22px; max-width: 900px; font: 430 clamp(38px, 4.8vw, 66px)/1.04 var(--serif); letter-spacing: -.045em; }
+  .reel .authors { margin-top: 18px; font: 13px var(--mono); color: var(--muted); }
+  .reel-foot { margin-top: 48px; display: grid; grid-template-columns: 1fr auto; gap: 14px 24px; font: 13px var(--mono); color: var(--ink2); }
+  .reel-foot .progress { grid-column: 1 / -1; }
+  .tally { margin-top: 34px; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 40px; align-items: end; }
+  .tally p { font: 13px/1.9 var(--mono); color: var(--muted); }
+  .tally b { color: var(--ink); font-weight: 500; }
+  .tally svg { width: 100%; height: 56px; }
+  .rail { max-height: 70vh; }
+  .rail span { max-width: 190px; }
+</style></head>
+<body>
+<div class="dock" data-dock>
+  <div class="twin"><div data-cmp></div><button class="other" data-other type="button"></button></div>
+</div>
+<nav class="rail" data-rail-list aria-label="Scenes"></nav>
+
+<main data-main>
+  <section class="scene find" data-scene>
+    <div>
+      <p class="label" data-date></p>
+      <h1 data-greeting></h1>
+      <div class="slot" data-slot aria-hidden="true"></div>
+    </div>
+    <p class="cue"><kbd>↓</kbd> one paper at a time</p>
+  </section>
+</main>
+<script src="v4.js"></script>
+<script>
+  const { $, $$, esc, current, important, desk, stats } = RX
+  RX.chrome('04-reel.html')
+  $('[data-date]').textContent = RX.dateline()
+  $('[data-greeting]').innerHTML = RX.greeting()
+
+  const main = $('[data-main]')
+  main.insertAdjacentHTML('beforeend', desk.map((p, i) => `
+    <section class="scene" data-scene>
+      <div class="reel">
+        <span class="ghost" aria-hidden="true">${i ? String(i).padStart(2, '0') : ''}</span>
+        <p class="label">${i ? `Important · ${String(i).padStart(2, '0')} of ${important.length}` : 'Continue reading · R'}<span>opened ${RX.ago(p.days)}</span></p>
+        <h2>${esc(p.title)}</h2>
+        <p class="authors">${esc(p.authors)} · ${p.year}</p>
+        <div class="reel-foot"><span>${RX.where(p)}</span><span>⏎ ${p.status === 'queued' ? 'start it' : 'open'}</span><div class="progress"><i style="width:${RX.pct(p)}%"></i></div></div>
+        ${i ? '' : `<div class="tally"><p><b>${stats.hours}h</b> read, ${stats.week} this week<br><b>${stats.streak}-day</b> streak, best ${stats.best}<br><b>${stats.active}</b> active days</p><svg data-chart aria-label="Papers opened per day, last 30 days"></svg></div>`}
+      </div>
+    </section>`).join(''))
+  RX.chart($('[data-chart]'), { height: 56 })
+  $('[data-rail-list]').innerHTML = ['Find', 'Continue', ...important.map(p => p.short)].map((name, i) => `<span data-rail="${i}">${esc(name)}</span>`).join('')
+
+  const other = $('[data-other]')
+  const cmp = RX.composer($('[data-cmp]'), {
+    onState: s => {
+      document.body.classList.toggle('searching', s.filled)
+      $('[data-dock]').dataset.active = String(s.focused || s.filled)
+      other.innerHTML = s.mode === 'find' ? '<span class="g">+</span><span class="w">Add papers <kbd>A</kbd></span>' : '<span class="g">⌕</span><span class="w">Find <kbd>/</kbd></span>'
+      other.dataset.target = s.mode === 'find' ? 'add' : 'find'
+    },
+  })
+  other.addEventListener('mousedown', event => { event.preventDefault(); cmp.focus(other.dataset.target) })
+  RX.dock($('[data-dock]'), $('[data-slot]'))
+
+  const stage = RX.scenes({ onChange: i => $$('[data-scene]').forEach((node, n) => node.classList.toggle('on', n === i)) })
+  const paperAt = () => stage.index ? desk[stage.index - 1] : null
+  const keymap = {
+    ArrowDown: () => stage.go(stage.index + 1), j: () => stage.go(stage.index + 1), ' ': () => stage.go(stage.index + 1),
+    ArrowUp: () => stage.go(stage.index - 1), k: () => stage.go(stage.index - 1),
+    Enter: () => paperAt() ? RX.open(paperAt()) : false,
+    r: () => RX.open(current),
+    0: () => stage.go(1),
+    Escape: () => stage.go(0),
+  }
+  important.forEach((_, i) => { keymap[i + 1] = () => stage.go(i + 2) })
+  RX.keys(keymap, [['Resume where you left off', ['R']], ['Next / previous paper', ['J', 'K']], ['Same, as scenes', ['↓', '↑']], ['Jump to important paper n', ['1', '…', '7']], ['Open this paper', ['⏎']]])
+</script>
+</body></html>

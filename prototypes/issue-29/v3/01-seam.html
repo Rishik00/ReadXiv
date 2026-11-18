@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>01 Seam · ReadXiv</title>
+<link rel="stylesheet" href="v3.css">
+<style>
+  main { min-height: 100vh; display: grid; place-items: center; padding: 96px clamp(18px, 4vw, 56px) 48px; }
+  main > div { width: min(1140px, 100%); }
+  .frame { border: 1px solid var(--line2); border-radius: 18px; background: linear-gradient(#0a0a0a, #050505); }
+  .head { display: flex; align-items: flex-end; justify-content: space-between; gap: 40px; padding: 52px 56px 44px; }
+  .head h1 { margin-top: 18px; max-width: 720px; font: 450 clamp(38px, 4.6vw, 60px)/1.06 var(--serif); letter-spacing: -.045em; transition: opacity var(--fast); }
+  .head h1 em { font-weight: 350; }
+  .head h1.out { opacity: 0; }
+
+  /* Reading / Stats indicator. It is a readout, not a control: T flips it. */
+  .view { display: flex; align-items: center; gap: 14px; font: 12px var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--faint); white-space: nowrap; }
+  .view span { position: relative; padding-bottom: 6px; transition: color var(--fast); }
+  .view span::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 1px; background: var(--ink); transform: scaleX(0); transform-origin: left; transition: transform var(--slow) var(--ease); }
+  .view span[aria-current="true"] { color: var(--ink); }
+  .view span[aria-current="true"]::after { transform: none; }
+
+  /* The seam: the frame's divider runs through the bar, stitching greeting to desk. */
+  .stitch { position: relative; padding: 0 56px; }
+  .stitch::before { content: ''; position: absolute; left: 0; right: 0; top: 50%; border-top: 1px solid var(--line2); }
+  .stitch .bar { z-index: 1; }
+
+  .stage { position: relative; min-height: 340px; padding: 44px 56px 52px; }
+  .pane { animation: rx-rise 260ms var(--ease) both; }
+
+  .reading { display: grid; grid-template-columns: minmax(0, 1.35fr) 1px minmax(0, 1fr); gap: 48px; }
+  .reading > hr { margin: 0; border: 0; background: var(--line); }
+  .hero { cursor: pointer; transition: opacity var(--slow); }
+  .hero h2 { margin-top: 18px; font: 450 clamp(26px, 2.6vw, 34px)/1.14 var(--serif); letter-spacing: -.03em; }
+  .hero .authors { margin-top: 12px; font: 13px var(--mono); color: var(--muted); }
+  .hero-foot { margin-top: 44px; display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 24px; font: 13px var(--mono); color: var(--ink2); }
+  .hero-foot b { font-weight: 500; color: var(--ink); }
+  .hero-foot .rx-progress { grid-column: 1 / -1; }
+  .reading[data-sel]:not([data-sel="0"]) .hero { opacity: .45; }
+
+  .starred ol { margin-top: 16px; }
+  .starred li { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; align-items: baseline; gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--line); cursor: pointer; color: var(--ink2); transition: color var(--fast), padding var(--slow) var(--ease); }
+  .starred li:last-child { border-bottom: 0; }
+  .starred .n { font: 12px var(--mono); color: var(--faint); }
+  .starred .t { font: 450 17px/1.3 var(--serif); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .starred time { font: 12px var(--mono); color: var(--faint); }
+  .starred li[aria-current="true"] { color: var(--ink); padding-left: 8px; box-shadow: inset 2px 0 var(--ink); }
+  .starred li[aria-current="true"] .n { color: var(--ink); }
+
+  .stats { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.4fr); gap: 56px; align-items: end; }
+  .figure strong { display: block; margin-top: 18px; font: 400 clamp(64px, 7vw, 92px)/.9 var(--serif); letter-spacing: -.05em; }
+  .figure strong span { font-size: .38em; color: var(--muted); letter-spacing: 0; margin-left: 4px; }
+  .figure p { margin-top: 16px; font: 16px/1.5 var(--serif); color: var(--ink2); }
+  .chart-wrap .rx-chart { height: 120px; margin-top: 18px; }
+  .chart-axis { display: flex; justify-content: space-between; margin-top: 8px; font: 11px var(--mono); color: var(--faint); }
+  .stats-foot { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 56px; padding-top: 28px; border-top: 1px solid var(--line); font: 15px/1.5 var(--serif); color: var(--ink2); }
+  .stats-foot b { color: var(--ink); font-weight: 500; }
+  .stats-foot .rx-split { margin-top: 12px; }
+  .split-key { display: flex; gap: 18px; margin-top: 10px; font: 12px var(--mono); color: var(--muted); }
+
+  .results .rx-results { margin: -8px -14px 0; max-height: 300px; overflow: auto; }
+
+  .legend { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px 26px; margin-top: 22px; font: 12px var(--mono); color: var(--faint); }
+  .legend span { display: inline-flex; align-items: center; gap: 7px; }
+
+  @media (max-width: 860px) {
+    .head { flex-direction: column; align-items: flex-start; padding: 40px 28px 34px; }
+    .stitch, .stage { padding-left: 28px; padding-right: 28px; }
+    .reading, .stats, .stats-foot { grid-template-columns: 1fr; gap: 32px; }
+    .reading > hr { display: none; }
+  }
+</style></head>
+<body>
+<main>
+  <div>
+    <section class="frame" aria-label="Home">
+      <header class="head">
+        <div>
+          <p class="label" data-date></p>
+          <h1 data-greeting></h1>
+        </div>
+        <p class="view" aria-live="polite"><span data-v="reading" aria-current="true">Reading</span><span data-v="stats" aria-current="false">Stats</span><kbd>T</kbd></p>
+      </header>
+
+      <div class="stitch">
+        <label class="bar">
+          <span class="bar-glyph" aria-hidden="true">⌕</span>
+          <span class="sr-only">Search your pile or paste an arXiv link</span>
+          <input data-input autocomplete="off" spellcheck="false" placeholder="Search the pile, or paste an arXiv link to add it" role="combobox" aria-controls="results" aria-expanded="false">
+          <span class="bar-hint idle"><kbd>/</kbd></span>
+        </label>
+      </div>
+
+      <div class="stage">
+        <div class="pane reading" data-pane="reading" data-sel="0">
+          <article class="hero" data-pick="0">
+            <p class="label">Continue · 2026</p>
+            <h2 data-title></h2>
+            <p class="authors" data-authors></p>
+            <div class="hero-foot"><span><b data-page></b> of <span data-pages></span> pages</span><span>⏎ Resume</span><div class="rx-progress"><i data-bar></i></div></div>
+          </article>
+          <hr>
+          <div class="starred">
+            <p class="label">Starred</p>
+            <ol data-list></ol>
+          </div>
+        </div>
+
+        <div class="pane stats" data-pane="stats" hidden>
+          <div class="figure">
+            <p class="label">Time read</p>
+            <strong>28.4<span>hours</span></strong>
+            <p>3.2 of them this week. The rest, presumably, were spent adding papers.</p>
+          </div>
+          <div class="chart-wrap">
+            <p class="label">Papers opened · last 30 days</p>
+            <svg class="rx-chart" data-chart aria-label="Papers opened per day for the last 30 days"></svg>
+            <div class="chart-axis"><span>30 days ago</span><span>today</span></div>
+          </div>
+          <div class="stats-foot">
+            <p><b>6 days</b> in a row. Your best is <b>12</b>. Across the year, <b>42</b> days had any reading at all.</p>
+            <div>
+              <p><b>102</b> papers in the pile.</p>
+              <div class="rx-split" data-split></div>
+              <div class="split-key"><span>7 reading</span><span>31 done</span><span>64 queued</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="pane results" data-pane="results" hidden>
+          <div class="rx-results" id="results" role="listbox" data-results></div>
+        </div>
+      </div>
+    </section>
+    <p class="legend"><span><kbd>/</kbd> find or add</span><span><kbd>⏎</kbd> resume</span><span><kbd>J</kbd><kbd>K</kbd> move</span><span><kbd>T</kbd> stats</span><span><kbd>U</kbd> upload PDF</span><span><kbd>?</kbd> everything else</span></p>
+  </div>
+</main>
+<script src="v3.js"></script>
+<script>
+  const { $, $$, esc, current, desk } = RX
+  RX.chrome('01-seam')
+  $('[data-date]').textContent = RX.dateline()
+  $('[data-greeting]').innerHTML = RX.greeting()
+  $('[data-title]').textContent = current.title
+  $('[data-authors]').textContent = current.authors
+  $('[data-page]').textContent = current.page
+  $('[data-pages]').textContent = current.pages
+  $('[data-bar]').style.width = `${(current.page / current.pages) * 100}%`
+  $('[data-list]').innerHTML = desk.slice(1).map((paper, index) => `<li data-pick="${index + 1}"><span class="n">0${index + 1}</span><span class="t">${esc(paper.title)}</span><time>${paper.ago.replace(' ago', '')}</time></li>`).join('')
+  RX.chart($('[data-chart]'))
+  RX.split($('[data-split]'))
+
+  const input = $('[data-input]')
+  let view = 'reading'
+  let pane = 'reading'
+  let sel = 0
+
+  function show(next) {
+    if (next === pane) return
+    pane = next
+    $$('[data-pane]').forEach(node => { node.hidden = node.dataset.pane !== next })
+    input.setAttribute('aria-expanded', String(next === 'results'))
+  }
+  function setView(next) {
+    view = next
+    $$('[data-v]').forEach(node => node.setAttribute('aria-current', String(node.dataset.v === next)))
+    show(next)
+  }
+  function select(index) {
+    if (pane !== 'reading') setView('reading')
+    sel = (index + desk.length) % desk.length
+    $('[data-pane="reading"]').dataset.sel = sel
+    $$('.starred li').forEach(node => node.setAttribute('aria-current', String(Number(node.dataset.pick) === sel)))
+  }
+
+  RX.bar({ input, results: $('[data-results]'), onQuery: () => show('results'), onClear: () => show(view) })
+  $$('[data-pick]').forEach(node => node.addEventListener('click', () => { select(Number(node.dataset.pick)); RX.open(desk[sel]) }))
+
+  RX.help([['Find, or paste a link to add', ['/']], ['Resume the selected paper', ['⏎']], ['Move through your desk', ['J', 'K']], ['Reading ↔ Stats', ['T']], ['Upload a PDF', ['U']], ['New insult', ['G']], ['Previous / next study', ['[', ']']], ['Back out', ['Esc']]])
+  RX.keys({
+    '/': () => input.focus(),
+    t: () => setView(view === 'reading' ? 'stats' : 'reading'),
+    j: () => select(sel + 1), ArrowDown: () => select(sel + 1),
+    k: () => select(sel - 1), ArrowUp: () => select(sel - 1),
+    Enter: () => RX.open(desk[sel]),
+    Escape: () => select(0),
+    u: () => RX.upload(),
+    g: () => {
+      const h1 = $('[data-greeting]')
+      h1.classList.add('out')
+      setTimeout(() => { h1.innerHTML = RX.nextGreeting(); h1.classList.remove('out') }, 160)
+    },
+  })
+</script>
+</body></html>

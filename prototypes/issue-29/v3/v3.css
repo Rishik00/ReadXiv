@@ -1,0 +1,128 @@
+/* Shared foundation for the v3 Home studies. Each study adds its own layout in a <style> block. */
+@font-face { font-family: DM; src: url("../fonts/dm-sans-latin-wght-normal.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: Fraunces; src: url("../fonts/fraunces-latin-wght-normal.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: JetBrains; src: url("../fonts/jetbrains-mono-latin-wght-normal.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+
+:root {
+  color-scheme: dark;
+  --bg: #000;
+  --s1: #070707;
+  --s2: #0d0d0d;
+  --s3: #161616;
+  --ink: #f4f4f1;
+  --ink2: #cfcfcb;
+  --muted: #a6a6a2;
+  --faint: #7d7d7a;
+  --line: #222;
+  --line2: #363636;
+  --line3: #6a6a6a;
+  --serif: Fraunces, Georgia, serif;
+  --sans: DM, Arial, sans-serif;
+  --mono: JetBrains, ui-monospace, monospace;
+  --ease: cubic-bezier(.2, .75, .2, 1);
+  --fast: 160ms;
+  --slow: 320ms;
+}
+* { box-sizing: border-box; }
+html { min-width: 320px; }
+body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink); font-family: var(--sans); -webkit-font-smoothing: antialiased; }
+h1, h2, h3, p, ol, ul, dl, dd { margin: 0; padding: 0; }
+ol, ul { list-style: none; }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; background: none; border: 0; padding: 0; }
+a { color: inherit; text-decoration: none; }
+em { font-style: italic; }
+[hidden] { display: none !important; }
+:focus-visible { outline: 1px solid var(--ink); outline-offset: 3px; }
+input:focus { outline: 0; }
+::selection { background: #fff; color: #000; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+kbd {
+  display: inline-grid; place-items: center;
+  min-width: 20px; height: 20px; padding: 0 5px;
+  border: 1px solid #4a4a4a; border-bottom-width: 2px; border-radius: 5px;
+  background: #121212; color: var(--ink2);
+  font: 500 11px/1 var(--mono);
+}
+.label { font: 12px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+
+/* Review chrome: brand + study switcher. [ and ] also switch studies. */
+.rx-top { position: fixed; inset: 0 0 auto; z-index: 30; height: 60px; display: flex; align-items: center; gap: 18px; padding: 0 clamp(20px, 3vw, 44px); pointer-events: none; }
+.rx-top > * { pointer-events: auto; }
+.rx-brand { font: 650 18px var(--sans); letter-spacing: -.055em; }
+.rx-brand span { color: var(--faint); }
+.rx-studies { margin-left: auto; display: flex; align-items: center; gap: 12px; font: 12px var(--mono); color: var(--faint); }
+.rx-studies a { padding: 4px 2px; border-bottom: 1px solid transparent; }
+.rx-studies a:hover { color: var(--ink2); }
+.rx-studies a[aria-current="page"] { color: var(--ink); border-color: var(--ink); }
+.rx-studies .rx-study-name { margin-left: 8px; color: var(--muted); min-width: 92px; }
+
+/* The bar, after studies 01/02: a boxed field, serif glyph, mono input, return keycap. */
+.bar {
+  position: relative; display: flex; align-items: center; gap: 14px;
+  height: 62px; padding: 0 14px 0 20px;
+  border: 1px solid var(--line3); border-radius: 10px; background: #0a0a0a;
+  transition: border-color var(--fast), background var(--fast), box-shadow var(--slow) var(--ease);
+}
+.bar:focus-within { border-color: #fff; background: #0f0f0f; box-shadow: 0 0 0 4px #ffffff10, 0 24px 60px -20px #000; }
+.bar-glyph { flex: none; font: 26px/1 var(--serif); color: var(--muted); transform: translateY(-1px); }
+.bar input { flex: 1; min-width: 0; height: 100%; border: 0; background: none; font: 14px var(--mono); color: var(--ink); }
+.bar input::placeholder { color: #9a9a96; }
+.bar-hint { flex: none; display: flex; align-items: center; gap: 8px; font: 12px var(--mono); color: var(--faint); transition: opacity var(--fast); }
+.bar:focus-within .bar-hint.idle { opacity: 0; }
+
+/* Result rows, shared by every study. */
+.rx-results { display: grid; gap: 2px; }
+.rx-row {
+  display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; align-items: center; gap: 14px;
+  padding: 12px 14px; border-radius: 8px; cursor: pointer;
+  transition: background var(--fast);
+}
+.rx-row[aria-selected="true"] { background: var(--s3); }
+.rx-row-mark { font: 18px/1 var(--serif); color: var(--faint); }
+.rx-row[aria-selected="true"] .rx-row-mark { color: var(--ink); }
+.rx-row-copy { min-width: 0; display: grid; gap: 4px; }
+.rx-row-copy strong { font: 500 16px/1.25 var(--serif); letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rx-row-copy small { font: 12px var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rx-row-act { font: 12px var(--mono); color: var(--faint); opacity: 0; transition: opacity var(--fast); }
+.rx-row[aria-selected="true"] .rx-row-act { opacity: 1; }
+.rx-empty { padding: 14px; font: 15px/1.5 var(--serif); color: var(--muted); }
+.rx-empty b { color: var(--ink); font-weight: 500; }
+.rx-results-head { display: flex; justify-content: space-between; padding: 4px 14px 10px; }
+
+/* Starred progress bar and reading stats pieces. */
+.rx-progress { position: relative; height: 2px; background: #262626; border-radius: 2px; overflow: hidden; }
+.rx-progress i { position: absolute; inset: 0 auto 0 0; background: var(--ink); border-radius: 2px; }
+.rx-chart { display: block; width: 100%; overflow: visible; }
+.rx-chart path.area { fill: url(#rxfade); }
+.rx-chart path.line { fill: none; stroke: var(--ink); stroke-width: 1.4; vector-effect: non-scaling-stroke; }
+.rx-split { display: flex; gap: 3px; height: 6px; }
+.rx-split i { border-radius: 2px; background: var(--ink); }
+.rx-split i:nth-child(2) { background: #8c8c88; }
+.rx-split i:nth-child(3) { background: #3b3b3a; }
+
+/* Toast + help sheet. */
+.rx-toast {
+  position: fixed; z-index: 60; left: 50%; bottom: 28px; max-width: min(520px, calc(100vw - 40px));
+  padding: 12px 16px; border: 1px solid var(--line2); border-radius: 999px; background: #111d; backdrop-filter: blur(12px);
+  font: 13px var(--mono); color: var(--ink2);
+  opacity: 0; transform: translate(-50%, 8px); pointer-events: none;
+  transition: opacity var(--fast), transform var(--slow) var(--ease);
+}
+.rx-toast.on { opacity: 1; transform: translate(-50%, 0); }
+.rx-help { position: fixed; z-index: 70; inset: 0; display: grid; place-items: center; background: #000a; backdrop-filter: blur(6px); animation: rx-fade var(--fast) both; }
+.rx-help-sheet { width: min(560px, calc(100vw - 40px)); padding: 30px 32px 26px; border: 1px solid var(--line2); border-radius: 14px; background: #0b0b0b; animation: rx-rise var(--slow) var(--ease) both; }
+.rx-help-sheet h2 { font: 450 26px var(--serif); letter-spacing: -.02em; }
+.rx-help-sheet p { margin-top: 6px; font: 12px/1.6 var(--mono); color: var(--faint); }
+.rx-help dl { margin-top: 20px; display: grid; gap: 0; }
+.rx-help dl div { display: flex; justify-content: space-between; gap: 20px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 14px; color: var(--ink2); }
+.rx-help dd { display: flex; gap: 5px; }
+
+@keyframes rx-fade { from { opacity: 0; } }
+@keyframes rx-rise { from { opacity: 0; transform: translateY(8px); } }
+.swap-in { animation: rx-rise 260ms var(--ease) both; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 1ms !important; transition-duration: 1ms !important; scroll-behavior: auto !important; }
+}

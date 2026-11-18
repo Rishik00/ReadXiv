@@ -1,11 +1,19 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import {
   $isParagraphNode,
   $isTextNode,
+  $getNodeByKey,
+  $getSelection,
+  $isRangeSelection,
+  $createParagraphNode,
+  $insertNodes,
+  KEY_ENTER_COMMAND,
+  COMMAND_PRIORITY_HIGH,
   DecoratorNode,
+  ParagraphNode,
   TextNode,
 } from 'lexical';
 import {
@@ -17,20 +25,26 @@ import {
   addSyntaxExtension$,
   addToMarkdownExtension$,
   realmPlugin,
+  activeEditor$,
+  useCellValue,
 } from '@mdxeditor/editor';
 import { math } from 'micromark-extension-math';
 import { mathFromMarkdown, mathToMarkdown } from 'mdast-util-math';
 
 function LatexEditor({ node, parentEditor }) {
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(() => !node.getValue());
   const inputRef = useRef(null);
   const value = node.getValue();
   const display = node.isDisplay();
-  const html = katex.renderToString(value, {
-    displayMode: display,
-    throwOnError: false,
-    strict: false,
-  });
+  // Render once per source change. Keep invalid source editable and show the
+  // actual KaTeX error instead of silently painting a red equation.
+  const rendered = useMemo(() => {
+    try {
+      return { html: katex.renderToString(value, { displayMode: display, throwOnError: true, strict: false, trust: false }), error: '' };
+    } catch (error) {
+      return { html: '', error: error.message.replace(/^KaTeX parse error: /, '') };
+    }
+  }, [value, display]);
 
   useEffect(() => {
     if (editing) inputRef.current?.focus();
@@ -45,21 +59,36 @@ function LatexEditor({ node, parentEditor }) {
           ref={inputRef}
           className="readxiv-focus-delegated"
           value={value}
-          rows={display ? 2 : undefined}
+          rows={display ? Math.min(12, Math.max(4, value.split('\n').length + 1)) : undefined}
           aria-label={display ? 'Edit display equation' : 'Edit inline equation'}
           onChange={(event) => {
             const nextValue = event.target.value;
-            parentEditor.update(() => node.setValue(nextValue));
+            const closingFence = display && /\n\$\$\s*$/.test(nextValue);
+            parentEditor.update(() => {
+              const currentNode = $getNodeByKey(node.getKey());
+              currentNode?.setValue(closingFence ? nextValue.replace(/\n\$\$\s*$/, '') : nextValue);
+              if (closingFence && currentNode) {
+                const next = currentNode.getNextSibling() || currentNode.insertAfter($createParagraphNode());
+                next.selectStart();
+              }
+            });
+            if (closingFence) { setEditing(false); requestAnimationFrame(() => parentEditor.focus()); }
           }}
           onBlur={() => setEditing(false)}
           onKeyDown={(event) => {
-            if (event.key === 'Escape' || (!display && event.key === 'Enter')) {
+            event.stopPropagation();
+            if (event.key === 'Escape' || (event.key === 'Enter' && (!display || event.ctrlKey || event.metaKey))) {
               event.preventDefault();
               setEditing(false);
             }
           }}
         />
         <span aria-hidden="true">{display ? '$$' : '$'}</span>
+        <span className="latex-edit-preview" aria-label="Equation preview">
+          {rendered.error ? <span className="latex-error" role="status">{rendered.error}</span>
+            : <span dangerouslySetInnerHTML={{ __html: rendered.html }} />}
+        </span>
+        {display && <span className="latex-edit-hint">Write multiple lines. Close with $$ on a new line, or Ctrl/⌘+Enter.</span>}
       </span>
     );
   }
@@ -77,8 +106,10 @@ function LatexEditor({ node, parentEditor }) {
           setEditing(true);
         }
       }}
-      dangerouslySetInnerHTML={{ __html: html }}
-    />
+    >
+      {rendered.error ? <span className="latex-error">{value} — {rendered.error}</span>
+        : <span dangerouslySetInnerHTML={{ __html: rendered.html }} />}
+    </span>
   );
 }
 
@@ -147,31 +178,67 @@ function $isLatexNode(node) {
   return node instanceof LatexNode;
 }
 
+// The toolbar inserts real math nodes so users can start without remembering
+// Markdown delimiters. Both forms export through the same math visitors.
+export function InsertEquation({ display = false }) {
+  const editor = useCellValue(activeEditor$);
+  return <button type="button" className="notes-equation-button"
+    onMouseDown={(event) => event.preventDefault()}
+    onClick={() => editor?.update(() => $insertNodes([$createLatexNode('', display)]))}
+    title={display ? 'Insert display equation' : 'Insert inline equation'}>
+    {display ? 'Display equation' : 'Inline equation'}
+  </button>;
+}
+
 function LiveLatexTransform() {
   const [editor] = useLexicalComposerContext();
 
-  useEffect(() => editor.registerNodeTransform(TextNode, (node) => {
-    if (!$isTextNode(node)) return;
-    const value = node.getTextContent();
-    const displayMatch = value.match(/^\s*\$\$([^\n]+)\$\$\s*$/);
+  useEffect(() => {
+    // Like Obsidian, $$ followed by Enter on an otherwise empty line starts a
+    // display block. Its source textarea accepts real line breaks until closed.
+    const unregisterEnter = editor.registerCommand(KEY_ENTER_COMMAND, (event) => {
+      const selection = $getSelection();
+      if (!$isRangeSelection(selection) || !selection.isCollapsed()) return false;
+      const anchor = selection.anchor.getNode();
+      const paragraph = $isParagraphNode(anchor) ? anchor : anchor.getParent();
+      if (!$isParagraphNode(paragraph) || paragraph.getTextContent().trim() !== '$$'
+        || paragraph.getChildren().some((child) => !$isTextNode(child) || child.hasFormat('code'))) return false;
+      event?.preventDefault();
+      const mathNode = $createLatexNode('', true);
+      paragraph.replace(mathNode);
+      const followingParagraph = mathNode.getNextSibling() || mathNode.insertAfter($createParagraphNode());
+      followingParagraph.selectStart();
+      return true;
+    }, COMMAND_PRIORITY_HIGH);
+    // A multiline $$ block is represented by text and line breaks while typing.
+    // Convert only a whole plain paragraph, never code or other rich content.
+    const unregisterParagraph = editor.registerNodeTransform(ParagraphNode, (paragraph) => {
+      if (!paragraph.getChildren().every((child) => (child.getType() === 'linebreak') || ($isTextNode(child) && !child.hasFormat('code')))) return;
+      const match = /^\s*\$\$\s*\n([\s\S]+?)\n\$\$\s*$/.exec(paragraph.getTextContent());
+      if (match) paragraph.replace($createLatexNode(match[1].trim(), true));
+    });
+    const unregisterText = editor.registerNodeTransform(TextNode, (node) => {
+      if (!$isTextNode(node) || node.hasFormat('code') || !$isParagraphNode(node.getParent())) return;
+      const value = node.getTextContent();
+      const displayMatch = value.match(/^\s*\$\$([^\n]+)\$\$\s*$/);
 
-    if (displayMatch) {
-      const parent = node.getParent();
-      const latexNode = $createLatexNode(displayMatch[1].trim(), true);
-      if ($isParagraphNode(parent) && parent.getChildrenSize() === 1) parent.replace(latexNode);
-      else node.replace(latexNode);
-      return;
-    }
+      if (displayMatch) {
+        const parent = node.getParent();
+        if (parent.getChildrenSize() === 1) parent.replace($createLatexNode(displayMatch[1].trim(), true));
+        return;
+      }
 
-    const inlineMatch = /(^|[^\\$])\$([^$\n]+)\$(?!\$)/.exec(value);
-    if (!inlineMatch) return;
+      const inlineMatch = /(^|[^\\$])\$(?!\$)([^$\n]+)\$(?!\$)/.exec(value);
+      if (!inlineMatch) return;
 
-    const start = inlineMatch.index + inlineMatch[1].length;
-    const end = start + inlineMatch[0].length - inlineMatch[1].length;
-    const parts = node.splitText(start, end);
-    const matchedNode = start === 0 ? parts[0] : parts[1];
-    matchedNode.replace($createLatexNode(inlineMatch[2].trim(), false));
-  }), [editor]);
+      const start = inlineMatch.index + inlineMatch[1].length;
+      const end = start + inlineMatch[0].length - inlineMatch[1].length;
+      const parts = node.splitText(start, end);
+      const matchedNode = start === 0 ? parts[0] : parts[1];
+      matchedNode.replace($createLatexNode(inlineMatch[2].trim(), false));
+    });
+    return () => { unregisterEnter(); unregisterParagraph(); unregisterText(); };
+  }, [editor]);
 
   return null;
 }

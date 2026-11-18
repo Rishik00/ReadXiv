@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>05 Lens · ReadXiv</title>
+<link rel="stylesheet" href="v4.css">
+<style>
+  main { min-height: 100vh; display: grid; place-items: center; padding: 84px clamp(18px, 4vw, 56px) 64px; }
+  .frame { width: min(1140px, 100%); border: 1px solid var(--line2); border-radius: 20px; background: linear-gradient(#0a0a0a, #050505); overflow: hidden; }
+
+  .head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 48px; align-items: end; padding: 42px 56px 36px; }
+  .head h1 { margin-top: 16px; max-width: 700px; font: 430 clamp(34px, 4vw, 52px)/1.06 var(--serif); letter-spacing: -.045em; }
+  .numbers { display: grid; grid-template-columns: repeat(3, auto); gap: 6px 30px; padding-left: 36px; border-left: 1px solid var(--line); }
+  .numbers div { display: grid; gap: 6px; }
+  .numbers strong { font: 380 34px/1 var(--serif); letter-spacing: -.04em; }
+  .numbers strong span { font-size: 15px; color: var(--muted); margin-left: 2px; }
+  .numbers small { font: 12px var(--mono); color: var(--muted); }
+  .numbers svg { grid-column: 1 / -1; width: 100%; height: 34px; margin-top: 10px; }
+
+  /* The seam is the bar: a band across the frame, no box around the text. */
+  .seam { position: relative; border-top: 1px solid var(--line2); border-bottom: 1px solid var(--line2); background: #080808; transition: background var(--slow), border-color var(--slow); }
+  .seam:focus-within { background: #0c0c0c; border-color: var(--line3); }
+  .seam .cmp-field { min-height: 64px; padding: 0 44px 0 56px; }
+  .seam .cmp-mode { width: 46px; }
+  .seam .cmp-input { font: 400 20px var(--serif); letter-spacing: -.01em; }
+  .seam .cmp[data-mode="add"] .cmp-field { align-items: flex-start; padding-top: 20px; padding-bottom: 18px; }
+  .seam .cmp-area { font: 14px/1.8 var(--mono); }
+  .seam .cmp[data-mode="add"] .cmp-mode, .seam .cmp[data-mode="add"] .cmp-hint { padding-top: 4px; }
+  .seam .cmp-out { position: absolute; z-index: 2; left: 0; right: 0; top: calc(100% + 1px); height: var(--stage-h, 420px); overflow: auto; padding: 22px 42px; background: #070707; }
+
+  /* Lens list: one row opens, the rest stay a single line. */
+  .stage { height: var(--stage-h, 420px); padding: 18px 56px 24px; overflow: auto; scrollbar-width: none; transition: opacity var(--slow); }
+  .stage::-webkit-scrollbar { display: none; }
+  body.searching .stage { opacity: 0; }
+  .row { display: grid; grid-template-columns: 92px minmax(0, 1fr) auto; column-gap: 16px; align-items: baseline; padding: 13px 0; border-bottom: 1px solid var(--line); cursor: pointer; color: var(--muted); transition: color var(--fast); }
+  .row .n { font: 12px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
+  .row .t { font: 440 18px/1.3 var(--serif); letter-spacing: -.015em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: font-size 360ms var(--ease); }
+  .row time { font: 12px var(--mono); color: var(--faint); }
+  .row .more { grid-column: 2 / -1; display: grid; grid-template-rows: 0fr; transition: grid-template-rows 360ms var(--ease); }
+  .row .more > div { overflow: hidden; }
+  .row .more p { padding-top: 10px; font: 12px var(--mono); color: var(--muted); }
+  .row .more .bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 24px; align-items: center; padding: 12px 0 4px; font: 12px var(--mono); color: var(--ink2); }
+  .row[aria-current="true"] { color: var(--ink); }
+  .row[aria-current="true"] .n { color: var(--ink); }
+  .row[aria-current="true"] .t { font-size: 24px; white-space: normal; }
+  .row[aria-current="true"] .more { grid-template-rows: 1fr; }
+  .stage-head { display: flex; justify-content: space-between; padding: 6px 0 8px; }
+</style></head>
+<body>
+<main>
+  <section class="frame" aria-label="Home">
+    <header class="head">
+      <div>
+        <p class="label" data-date></p>
+        <h1 data-greeting></h1>
+      </div>
+      <div class="numbers" data-numbers></div>
+    </header>
+    <div class="seam"><div data-cmp></div></div>
+    <div class="stage" data-stage>
+      <div class="stage-head"><span class="label">Your desk</span><span class="label"><kbd>J</kbd> <kbd>K</kbd> move the lens · <kbd>⏎</kbd> open · <kbd>R</kbd> resume</span></div>
+      <ol data-list></ol>
+    </div>
+  </section>
+</main>
+<script src="v4.js"></script>
+<script>
+  const { $, $$, esc, current, desk, stats } = RX
+  RX.chrome('05-lens.html')
+  $('[data-date]').textContent = RX.dateline()
+  $('[data-greeting]').innerHTML = RX.greeting()
+  $('[data-numbers]').innerHTML = `
+    <div><strong>${stats.hours}<span>h</span></strong><small>read · +${stats.week} wk</small></div>
+    <div><strong>${stats.streak}<span>d</span></strong><small>streak · best ${stats.best}</small></div>
+    <div><strong>${stats.active}</strong><small>active days</small></div>
+    <svg data-chart aria-label="Papers opened per day, last 30 days"></svg>`
+  RX.chart($('[data-chart]'), { height: 34 })
+
+  $('[data-list]').innerHTML = desk.map((p, i) => `<li class="row" data-i="${i}">
+    <span class="n">${i ? `★ ${String(i).padStart(2, '0')}` : 'Continue'}</span>
+    <span class="t">${esc(p.title)}</span>
+    <time>${RX.ago(p.days)}</time>
+    <div class="more"><div><p>${esc(p.authors)} · ${p.year}</p><div class="bar"><div class="progress"><i style="width:${RX.pct(p)}%"></i></div><span>${RX.where(p)} · ⏎ ${p.status === 'queued' ? 'start' : 'open'}</span></div></div></div>
+  </li>`).join('')
+
+  let sel = 0
+  function select(index) {
+    sel = Math.max(0, Math.min(index, desk.length - 1))
+    $$('.row').forEach(row => row.setAttribute('aria-current', String(+row.dataset.i === sel)))
+    setTimeout(() => $(`.row[data-i="${sel}"]`).scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 120)
+  }
+  select(0)
+  $('[data-list]').addEventListener('click', event => { const row = event.target.closest('.row'); if (row) { +row.dataset.i === sel ? RX.open(desk[sel]) : select(+row.dataset.i) } })
+
+  // Size the desk to the viewport so the frame never scrolls; results take exactly its place.
+  const fit = () => {
+    const h = Math.max(300, innerHeight - $('.stage').getBoundingClientRect().top - 90 + scrollY)
+    document.documentElement.style.setProperty('--stage-h', `${Math.min(h, 520)}px`)
+  }
+  fit()
+  addEventListener('resize', fit)
+  document.fonts?.ready.then(fit)
+
+  RX.composer($('[data-cmp]'), { onState: s => document.body.classList.toggle('searching', s.filled) })
+  RX.keys({
+    j: () => select(sel + 1), ArrowDown: () => select(sel + 1),
+    k: () => select(sel - 1), ArrowUp: () => select(sel - 1),
+    Enter: () => RX.open(desk[sel]),
+    r: () => RX.open(current),
+    Escape: () => select(0),
+  }, [['Resume where you left off', ['R']], ['Move the lens', ['J', 'K']], ['Open the paper under the lens', ['⏎']]])
+</script>
+</body></html>

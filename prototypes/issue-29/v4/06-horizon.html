@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>06 Horizon · ReadXiv</title>
+<link rel="stylesheet" href="v4.css">
+<style>
+  body { overflow: hidden; --h: 56vh; }
+  .world { position: fixed; inset: 0; }
+
+  /* Skyline: the 30-day reading chart rises from the horizon. */
+  .skyline { position: absolute; left: 0; right: 0; bottom: calc(100vh - var(--h)); width: 100%; height: 9vh; opacity: .3; mask-image: linear-gradient(90deg, transparent, #000 18%, #000 36%, transparent 44%, transparent 56%, #000 64%, #000 82%, transparent); transition: opacity var(--slow); }
+  .horizon { position: absolute; left: 0; right: 0; top: var(--h); height: 1px; background: linear-gradient(90deg, transparent, var(--line3) 12%, var(--line3) 88%, transparent); }
+  .horizon::after { content: ''; position: absolute; left: 50%; top: 0; width: 620px; height: 1px; transform: translateX(-50%) scaleX(0); background: var(--ink); transition: transform 500ms var(--ease); }
+  body.focused .horizon::after { transform: translateX(-50%) scaleX(1); }
+  .sky-key { position: absolute; right: clamp(24px, 4vw, 60px); top: calc(var(--h) - 28px); font: 12px var(--mono); color: var(--faint); }
+
+  /* Sky: greeting or the paper you're in. ↓ and ↑ swap them. */
+  .sky { position: absolute; left: 50%; bottom: calc(100vh - var(--h) + 120px); width: min(1000px, calc(100vw - 96px)); transform: translateX(-50%); text-align: center; }
+  .sky > div { transition: opacity 520ms var(--ease), transform 520ms var(--ease); }
+  .sky > div + div { position: absolute; inset: auto 0 0; }
+  .sky [data-sky][aria-hidden="true"] { opacity: 0; pointer-events: none; }
+  .sky [data-sky="0"][aria-hidden="true"] { transform: translateY(-26px); }
+  .sky [data-sky="1"][aria-hidden="true"] { transform: translateY(26px); }
+  .sky h1 { margin-top: 18px; font: 430 clamp(42px, 5.4vw, 76px)/1.03 var(--serif); letter-spacing: -.05em; }
+  .sky h2 { margin: 16px auto 0; max-width: 860px; font: 430 clamp(32px, 3.6vw, 50px)/1.07 var(--serif); letter-spacing: -.04em; }
+  .sky .authors { margin-top: 12px; font: 13px var(--mono); color: var(--muted); }
+  .sky .page { margin: 22px auto 0; width: 320px; display: grid; gap: 10px; font: 12px var(--mono); color: var(--ink2); }
+  .sky .page div:first-child { display: flex; justify-content: space-between; }
+  body.searching .sky, body.searching .skyline { opacity: .12; }
+
+  /* Bar: sits on the horizon, no box. */
+  .hz-bar { position: absolute; z-index: 5; left: 50%; top: var(--h); width: min(620px, calc(100vw - 48px)); transform: translate(-50%, -100%); }
+  .hz-bar .cmp-field { padding: 0 2px 14px; align-items: flex-end; }
+  .hz-bar .cmp-input { font: 400 22px var(--serif); letter-spacing: -.01em; text-align: center; }
+  .hz-bar .cmp[data-mode="find"] .cmp-mode, .hz-bar .cmp[data-mode="find"] .cmp-hint { display: none; }
+  .hz-bar .cmp-mode { width: 44px; padding-bottom: 5px; }
+  .hz-bar .cmp-hint { padding-bottom: 4px; min-width: 44px; justify-content: flex-end; }
+  .hz-bar .cmp-area { font: 14px/1.8 var(--mono); text-align: left; }
+  .hz-bar .cmp-out { position: absolute; left: 0; right: 0; top: calc(100% + 18px); padding: 6px; border: 1px solid var(--line2); border-radius: 16px; background: #0b0b0bf0; backdrop-filter: blur(14px); box-shadow: 0 30px 80px #000; }
+
+  /* Ground: important papers glide under a caret. */
+  .ground { position: absolute; left: 0; right: 0; top: calc(var(--h) + 38px); transition: opacity var(--slow); }
+  body.searching .ground { opacity: 0; }
+  .caret { position: absolute; left: 50%; top: -38px; transform: translateX(-50%); width: 0; height: 0; border: 6px solid transparent; border-bottom-color: var(--ink); }
+  .ground-label { text-align: center; }
+  .track { position: relative; height: 40px; margin-top: 20px; }
+  .track span { position: absolute; top: 0; left: 50%; font: 440 22px/1.2 var(--serif); letter-spacing: -.02em; white-space: nowrap; cursor: pointer; transition: transform 520ms var(--ease), opacity 520ms var(--ease); }
+  .meta { margin-top: 8px; text-align: center; font: 12px var(--mono); color: var(--muted); }
+  .meta.swap { animation: rise 300ms var(--ease) both; }
+  .tally { margin-top: 38px; display: flex; justify-content: center; gap: 30px; font: 12px var(--mono); color: var(--faint); }
+  .tally b { color: var(--ink2); font-weight: 500; }
+</style></head>
+<body>
+<div class="world">
+  <svg class="skyline" data-chart aria-hidden="true"></svg>
+  <div class="horizon" aria-hidden="true"></div>
+  <span class="sky-key">papers opened · last 30 days</span>
+
+  <div class="sky" data-skies>
+    <div data-sky="0" aria-hidden="false">
+      <p class="label" data-date></p>
+      <h1 data-greeting></h1>
+    </div>
+    <div data-sky="1" aria-hidden="true">
+      <p class="label">Continue reading · <kbd>R</kbd></p>
+      <h2 data-title></h2>
+      <p class="authors" data-authors></p>
+      <div class="page"><div><span data-where></span><span>⏎ resume</span></div><div class="progress"><i data-bar></i></div></div>
+    </div>
+  </div>
+
+  <div class="hz-bar"><div data-cmp></div></div>
+
+  <section class="ground" aria-label="Important papers">
+    <div class="caret" aria-hidden="true"></div>
+    <p class="label ground-label">Important · <kbd>J</kbd> <kbd>K</kbd></p>
+    <div class="track" data-track></div>
+    <p class="meta" data-meta></p>
+    <p class="tally" data-tally></p>
+  </section>
+</div>
+<script src="v4.js"></script>
+<script>
+  const { $, $$, esc, current, important, stats } = RX
+  RX.chrome('06-horizon.html')
+  $('[data-date]').textContent = RX.dateline()
+  $('[data-greeting]').innerHTML = RX.greeting()
+  $('[data-title]').textContent = current.title
+  $('[data-authors]').textContent = current.authors
+  $('[data-where]').textContent = RX.where(current)
+  $('[data-bar]').style.width = `${RX.pct(current)}%`
+  $('[data-tally]').innerHTML = `<span><b>${stats.hours}h</b> read · ${stats.week} this week</span><span><b>${stats.streak}-day</b> streak · best ${stats.best}</span><span><b>${stats.active}</b> active days</span><span><b>${stats.total}</b> in the pile</span>`
+  RX.chart($('[data-chart]'), { height: 60 })
+
+  let sky = 0
+  function setSky(next) {
+    sky = Math.max(0, Math.min(next, 1))
+    $$('[data-sky]').forEach(node => node.setAttribute('aria-hidden', String(+node.dataset.sky !== sky)))
+  }
+
+  const track = $('[data-track]')
+  track.innerHTML = important.map((p, i) => `<span data-i="${i}">${esc(p.short)}</span>`).join('')
+  const items = $$('span', track)
+  let sel = 0
+  function glide(index) {
+    sel = Math.max(0, Math.min(index, important.length - 1))
+    // Lay titles out left to right from their measured widths, then shift so the selected one centres.
+    const gap = 64
+    let x = 0
+    const lefts = items.map(item => { const left = x; x += item.offsetWidth + gap; return left })
+    const offset = lefts[sel] + items[sel].offsetWidth / 2
+    items.forEach((item, i) => {
+      const d = Math.abs(i - sel)
+      item.style.transform = `translateX(${lefts[i] - offset}px) scale(${d ? .86 : 1})`
+      item.style.opacity = d > 3 ? 0 : [1, .42, .2, .08][d]
+    })
+    const p = important[sel]
+    const meta = $('[data-meta]')
+    meta.textContent = `${p.title} · ${RX.where(p)} · opened ${RX.ago(p.days)} · ⏎ open`
+    meta.classList.remove('swap'); void meta.offsetWidth; meta.classList.add('swap')
+  }
+  document.fonts?.ready.then(() => glide(sel))
+  glide(0)
+  track.addEventListener('click', event => { const item = event.target.closest('[data-i]'); if (item) { +item.dataset.i === sel ? RX.open(important[sel]) : glide(+item.dataset.i) } })
+  addEventListener('resize', () => glide(sel))
+
+  RX.composer($('[data-cmp]'), { findPlaceholder: 'Search the pile', onState: s => { document.body.classList.toggle('searching', s.filled); document.body.classList.toggle('focused', s.focused) } })
+  RX.keys({
+    ArrowDown: () => setSky(sky + 1), ArrowUp: () => setSky(sky - 1),
+    j: () => glide(sel + 1), ArrowRight: () => glide(sel + 1),
+    k: () => glide(sel - 1), ArrowLeft: () => glide(sel - 1),
+    Enter: () => RX.open(important[sel]),
+    r: () => RX.open(current),
+    Escape: () => setSky(0),
+  }, [['Resume where you left off', ['R']], ['Sky: greeting ↔ your paper', ['↓', '↑']], ['Glide along important papers', ['J', 'K']], ['Open the paper over the caret', ['⏎']]])
+</script>
+</body></html>

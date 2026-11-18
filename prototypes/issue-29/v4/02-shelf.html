@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en" class="snap"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>02 Shelf · ReadXiv</title>
+<link rel="stylesheet" href="v4.css">
+<style>
+  main { transition: opacity var(--slow), filter var(--slow); }
+  body.searching main { opacity: .25; filter: blur(4px); }
+  .find { text-align: center; align-content: center; }
+  .find h1 { max-width: 980px; margin: 18px auto 0; font: 430 clamp(44px, 6vw, 82px)/1.03 var(--serif); letter-spacing: -.05em; }
+  .slot { height: 58px; margin: 46px auto 0; }
+
+  /* Bar: a capsule whose mode chip flips from Find to Add. */
+  .dock { position: fixed; z-index: 30; left: 50%; top: 0; width: min(640px, calc(100vw - 48px)); transform: translateX(-50%); transition: width 520ms var(--ease); }
+  body.gliding .dock { transition: top 520ms var(--ease), width 520ms var(--ease); }
+  .dock .cmp-field { min-height: 58px; padding: 8px 14px 8px 8px; border: 1px solid var(--line3); border-radius: 29px; background: #0a0a0ae6; backdrop-filter: blur(10px); transition: border-color var(--fast), border-radius 420ms var(--ease), min-height 520ms var(--ease); }
+  .dock .cmp-field:focus-within { border-color: var(--ink); }
+  .dock .cmp-mode { padding: 9px 14px; border-radius: 999px; background: var(--s3); color: var(--ink2); letter-spacing: .08em; transition: background 260ms, color 260ms; }
+  .dock .cmp[data-mode="add"] .cmp-field { align-items: flex-start; border-radius: 20px; }
+  .dock .cmp[data-mode="add"] .cmp-mode { background: var(--ink); color: #000; }
+  .dock .cmp-input { font: 14px var(--mono); }
+  .dock .cmp-area { padding-top: 7px; font: 14px/1.7 var(--mono); }
+  .dock .cmp[data-mode="add"] .cmp-hint { padding-top: 7px; }
+  .dock .cmp-out { position: absolute; left: 0; right: 0; top: calc(100% + 10px); padding: 6px; border: 1px solid var(--line2); border-radius: 18px; background: #0b0b0bf2; backdrop-filter: blur(16px); box-shadow: 0 30px 80px #000; }
+  body.docked .dock { width: min(420px, calc(100vw - 360px)); }
+  body.docked .dock .cmp-field { min-height: 44px; padding: 5px 12px 5px 5px; }
+  body.docked .dock .cmp-mode { padding: 7px 11px; }
+  body.docked .dock[data-active="true"] { width: min(640px, calc(100vw - 48px)); }
+
+  /* Shelf */
+  .desk-scene { align-content: center; gap: 36px; padding-left: 0; padding-right: 0; }
+  .shelf-head, .floor { width: min(1180px, calc(100% - 96px)); margin: 0 auto; }
+  .shelf-head { display: flex; justify-content: space-between; align-items: center; }
+  /* The shelf starts on the content column and runs off the right edge, so there is always more to slide to. */
+  .shelf { --pad: max(48px, calc(50vw - 590px)); display: flex; gap: 18px; width: 100vw; overflow-x: auto; scroll-snap-type: x mandatory; scroll-padding-left: var(--pad); padding: 18px 50vw 14px var(--pad); scrollbar-width: none; mask-image: linear-gradient(90deg, #000 calc(100% - 140px), transparent); }
+  .shelf::-webkit-scrollbar { display: none; }
+  .card { flex: none; width: 300px; height: 360px; scroll-snap-align: start; display: flex; flex-direction: column; padding: 22px 22px 20px; border: 1px solid var(--line2); border-radius: 18px; background: #080808; cursor: pointer; opacity: .5; transition: transform 420ms var(--ease), opacity 420ms var(--ease), border-color 420ms, background 420ms; }
+  .card[aria-current="true"] { opacity: 1; transform: translateY(-10px); border-color: var(--line3); background: #0d0d0d; box-shadow: 0 30px 60px -30px #000; }
+  .card.first { width: 340px; }
+  .card-top { display: flex; justify-content: space-between; font: 12px var(--mono); color: var(--muted); letter-spacing: .08em; text-transform: uppercase; }
+  .card h3 { margin-top: 22px; font: 440 24px/1.16 var(--serif); letter-spacing: -.025em; display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
+  .card.first h3 { font-size: 28px; }
+  .card .authors { margin-top: 12px; font: 12px/1.5 var(--mono); color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .card-foot { margin-top: auto; display: grid; gap: 10px; font: 12px var(--mono); color: var(--ink2); }
+  .card-foot div { display: flex; justify-content: space-between; }
+
+  /* The floor under the shelf carries the numbers. */
+  .floor { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 36px; align-items: end; padding-top: 22px; border-top: 1px solid var(--line); }
+  .floor strong { font: 380 44px/.9 var(--serif); letter-spacing: -.04em; }
+  .floor strong span { font-size: 18px; color: var(--muted); margin-left: 3px; }
+  .floor small { display: block; margin-top: 8px; font: 12px var(--mono); color: var(--muted); }
+  .floor svg { width: 100%; height: 54px; }
+  .floor .right { text-align: right; }
+  .split-row { grid-column: 1 / -1; display: grid; gap: 10px; }
+  .split-key { display: flex; gap: 20px; font: 12px var(--mono); color: var(--muted); }
+  .split-key i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 7px; vertical-align: 0; }
+</style></head>
+<body>
+<div class="dock" data-dock><div data-cmp></div></div>
+<nav class="rail" aria-label="Scenes"><span data-rail="0">Find</span><span data-rail="1">Shelf</span></nav>
+
+<main>
+  <section class="scene find" data-scene>
+    <div>
+      <p class="label" data-date></p>
+      <h1 data-greeting></h1>
+      <div class="slot" data-slot aria-hidden="true"></div>
+    </div>
+    <p class="cue"><kbd>↓</kbd> the shelf</p>
+  </section>
+
+  <section class="scene desk-scene" data-scene>
+    <div class="shelf-head"><p class="label">Continue, then everything you starred</p><span class="label"><kbd>J</kbd> <kbd>K</kbd> slide · <kbd>⏎</kbd> open</span></div>
+    <div class="shelf" data-shelf></div>
+    <div class="floor" aria-label="Your numbers"></div>
+  </section>
+</main>
+<script src="v4.js"></script>
+<script>
+  const { $, $$, esc, current, desk, stats } = RX
+  RX.chrome('02-shelf.html')
+  $('[data-date]').textContent = RX.dateline()
+  $('[data-greeting]').innerHTML = RX.greeting()
+
+  const shelf = $('[data-shelf]')
+  shelf.innerHTML = desk.map((p, i) => `<article class="card ${i ? '' : 'first'}" data-i="${i}">
+    <div class="card-top"><span>${i ? `Important · ${String(i).padStart(2, '0')}` : 'Continue · R'}</span><span>${RX.ago(p.days)}</span></div>
+    <h3>${esc(p.title)}</h3>
+    <p class="authors">${esc(p.authors)} · ${p.year}</p>
+    <div class="card-foot"><div><span>${RX.where(p)}</span><span>${p.status === 'queued' ? 'not started' : `${RX.pct(p)}%`}</span></div><div class="progress"><i style="width:${RX.pct(p)}%"></i></div></div>
+  </article>`).join('')
+
+  $('.floor').innerHTML = `
+    <div><strong>${stats.hours}<span>h</span></strong><small>read · +${stats.week}h this week</small></div>
+    <div><svg data-chart aria-label="Papers opened per day, last 30 days"></svg><small>papers opened · last 30 days · ${stats.opened7} this week</small></div>
+    <div class="right"><strong>${stats.streak}<span>d</span></strong><small>streak · best ${stats.best} · ${stats.active} active days</small></div>
+    <div class="split-row"><div class="rx-split" data-split></div><div class="split-key"><span><i class="s-reading"></i>${stats.reading} reading</span><span><i class="s-writing"></i>${stats.writing} writing</span><span><i class="s-done"></i>${stats.done} done</span><span><i class="s-queued"></i>${stats.queued} queued</span><span style="margin-left:auto">${stats.total} in the pile</span></div></div>`
+  RX.chart($('[data-chart]'), { height: 54 })
+  RX.split($('[data-split]'))
+
+  let sel = 0
+  function select(index, smooth = true) {
+    sel = Math.max(0, Math.min(index, desk.length - 1))
+    $$('.card', shelf).forEach(card => card.setAttribute('aria-current', String(+card.dataset.i === sel)))
+    const card = $(`.card[data-i="${sel}"]`, shelf)
+    const pad = parseFloat(getComputedStyle(shelf).paddingLeft)
+    shelf.scrollTo({ left: card.offsetLeft - pad, behavior: smooth ? 'smooth' : 'auto' })
+  }
+  requestAnimationFrame(() => select(0, false))
+  shelf.addEventListener('click', event => { const card = event.target.closest('.card'); if (card) { +card.dataset.i === sel ? RX.open(desk[sel]) : select(+card.dataset.i) } })
+
+  RX.composer($('[data-cmp]'), { onState: s => { document.body.classList.toggle('searching', s.filled); $('[data-dock]').dataset.active = String(s.focused || s.filled) } })
+  RX.dock($('[data-dock]'), $('[data-slot]'))
+  const stage = RX.scenes()
+  const onShelf = fn => () => { if (stage.index !== 1) stage.go(1); fn() }
+  RX.keys({
+    ArrowDown: () => stage.go(stage.index + 1), ' ': () => stage.go(stage.index + 1),
+    ArrowUp: () => stage.go(stage.index - 1),
+    j: onShelf(() => select(sel + 1)), ArrowRight: onShelf(() => select(sel + 1)),
+    k: onShelf(() => select(sel - 1)), ArrowLeft: onShelf(() => select(sel - 1)),
+    Enter: () => stage.index === 1 ? RX.open(desk[sel]) : false,
+    r: () => RX.open(current),
+    Escape: () => stage.go(0),
+  }, [['Resume where you left off', ['R']], ['Slide along the shelf', ['J', 'K']], ['Open the lifted card', ['⏎']], ['Next / previous scene', ['↓', '↑']]])
+</script>
+</body></html>

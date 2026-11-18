@@ -7,8 +7,7 @@ import {
   useState,
 } from 'react';
 import axios from 'axios';
-import { getDocument, GlobalWorkerOptions, AnnotationMode } from 'pdfjs-dist/legacy/build/pdf.mjs';
-import pdfWorker from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
+import { getDocument, AnnotationMode } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import {
   EventBus,
   PDFFindController,
@@ -18,14 +17,22 @@ import {
 } from 'pdfjs-dist/web/pdf_viewer.mjs';
 import 'pdfjs-dist/web/pdf_viewer.css';
 import { captureAction, captureAppError, captureTiming, elapsedSince, startTimer } from '../lib/instrumentation';
-
-GlobalWorkerOptions.workerSrc = pdfWorker;
+import { pdfSource } from '../lib/pdfCache';
+import { paperMemory, rememberLayout, rememberPaper } from '../lib/readerSession';
+import { getSharedPdfWorker } from '../lib/pdfWorker';
+import { IS_IPAD } from '../lib/device';
+import { isCitationLink, readPdfCitation } from '../lib/pdfReferences';
 
 // Question: whats a good way to do private global variables in JS? I dont want globale variables to be accessible via the app.
 const SCALE_MIN = 0.5;
 const SCALE_MAX = 4;
 const SCALE_STEP = 1.12;
 const VALID_ZOOM_PRESETS = new Set(['actual', 'page-width', 'page-fit', 'auto']);
+// pdf.js zoom presets whose size depends on the panel, so they must be refitted when the panel resizes.
+const FIT_PRESETS = new Set(['page-width', 'page-fit', 'auto']);
+// Holding j/k: after this delay the step-scroll turns into one continuous scroll at this speed.
+const HOLD_SCROLL_DELAY_MS = 220;
+const HOLD_SCROLL_PX_PER_MS = 0.9;
 
 // Put this in a utils file or in the lib folder or something. Use stuff globally pls. 
 function clamp(value, min, max) {
@@ -49,10 +56,14 @@ const PdfViewer = forwardRef(function PdfViewer(
     continuousScroll = true,
     defaultZoom = 'actual',
     initialPage = 1,
+    initialDarkMode = false,
     onPageProgress,
     onInsertQuote,
+    onInsertFigure,
+    onCitation,
     onToolbarState,
     onDocumentOutline,
+    onNotify,
   },
   ref
 ) {
@@ -64,6 +75,9 @@ const PdfViewer = forwardRef(function PdfViewer(
   const pdfViewerRef = useRef(null);
   const linkServiceRef = useRef(null);
   const findControllerRef = useRef(null);
+  const onCitationRef = useRef(onCitation);
+  onCitationRef.current = onCitation;
+  const clickedLinkLabelRef = useRef('');
 
   // Question: what does eventBusRef do? 
   const eventBusRef = useRef(null);
@@ -71,19 +85,32 @@ const PdfViewer = forwardRef(function PdfViewer(
   const defaultZoomRef = useRef(normalizeZoomPreset(defaultZoom));
   const highlightsRef = useRef([]);
   const initialPageRef = useRef(Math.max(1, Number(initialPage) || 1));
+  const requestedPageRef = useRef(null);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  // Bumped by "Try again" after a failed load to rebuild the viewer and fetch the PDF again.
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [numPages, setNumPages] = useState(0);
   const [page, setPage] = useState(1);
   const [scale, setScale] = useState(1);
-  const [pdfDarkMode, setPdfDarkMode] = useState(false);
+  const [pdfDarkMode, setPdfDarkMode] = useState(initialDarkMode);
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState('');
   const [findStatus, setFindStatus] = useState('');
   const [highlightMode, setHighlightMode] = useState(false);
   const [highlights, setHighlights] = useState([]);
+  const [bookmarks, setBookmarks] = useState([]);
+  const [bookmarksReady, setBookmarksReady] = useState(false);
+  const [bookmarkBusy, setBookmarkBusy] = useState(false);
+  const [figureMode, setFigureMode] = useState(false);
+  const [figureSelection, setFigureSelection] = useState(null);
+  const figureDragRef = useRef(null);
+  const [figureBusy, setFigureBusy] = useState(false);
+  const [figureError, setFigureError] = useState('');
   const [pendingHighlight, setPendingHighlight] = useState(null);
+  // The saved highlight you clicked, with where to show its menu: { highlight, x, y, busy, error }.
+  const [activeHighlight, setActiveHighlight] = useState(null);
 
   const pdfUrl = useMemo(() => (paperId ? `/api/reader/${paperId}/pdf` : null), [paperId]);
 
@@ -103,6 +130,30 @@ const PdfViewer = forwardRef(function PdfViewer(
   useEffect(() => {
     highlightsRef.current = highlights;
   }, [highlights]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setBookmarksReady(false);
+    setBookmarks([]);
+    axios.get(`/api/reader/${encodeURIComponent(paperId)}/bookmarks`).then(({ data }) => {
+      if (!cancelled) { setBookmarks(Array.isArray(data) ? data : []); setBookmarksReady(true); }
+    }).catch(() => { if (!cancelled) onNotify?.('Could not load page bookmarks. Reopen the paper to retry.', 'error'); });
+    return () => { cancelled = true; };
+  }, [paperId]);
+
+  async function togglePageBookmark(targetPage = page) {
+    if (!bookmarksReady || bookmarkBusy) return;
+    const saved = bookmarks.some((bookmark) => bookmark.page === targetPage);
+    setBookmarkBusy(true);
+    try {
+      const url = `/api/reader/${encodeURIComponent(paperId)}/bookmarks/${targetPage}`;
+      await (saved ? axios.delete(url) : axios.put(url));
+      setBookmarks((previous) => saved ? previous.filter((bookmark) => bookmark.page !== targetPage)
+        : [...previous, { page: targetPage }].sort((first, second) => first.page - second.page));
+    } catch {
+      onNotify?.('Could not save the page bookmark. Try again.', 'error');
+    } finally { setBookmarkBusy(false); }
+  }
 
   useEffect(() => {
     if (!paperId) {
@@ -138,6 +189,23 @@ const PdfViewer = forwardRef(function PdfViewer(
     // QUestion: What the fuck is this? 
     const eventBus = new EventBus();
     const linkService = new PDFLinkService({ eventBus });
+    // Citation links open the app's References tab. Other internal links keep
+    // PDF.js navigation, and failed extraction falls back to the PDF destination.
+    const navigateToDestination = linkService.goToDestination.bind(linkService);
+    linkService.goToDestination = async (destination) => {
+      const label = clickedLinkLabelRef.current;
+      clickedLinkLabelRef.current = '';
+      if (!onCitationRef.current || !isCitationLink(destination, label)) return navigateToDestination(destination);
+      try {
+        const citation = await readPdfCitation(pdfDocumentRef.current, destination, label);
+        if (!cancelled) onCitationRef.current?.(citation);
+      } catch {
+        if (!cancelled) {
+          onNotify?.('Could not read that citation. Opening its PDF destination.', 'info');
+          return navigateToDestination(destination);
+        }
+      }
+    };
     const findController = new PDFFindController({ eventBus, linkService });
     const pdfViewer = new PDFViewer({
       container,
@@ -162,18 +230,46 @@ const PdfViewer = forwardRef(function PdfViewer(
       setScale(pdfViewer.currentScale || 1);
     };
 
+    // Open where you left off on this device: your zoom for this paper (else the default zoom setting),
+    // then the exact spot on the page. The saved spot is only used when it's on the page we're opening at;
+    // if you read further on another device, the server's page wins and we open at the top of that page.
+    // Until this has run, view updates are not saved, so the initial layout can't overwrite your spot.
+    let positionRestored = false;
     const onPagesInit = () => {
       pdfViewer.scrollMode = continuousScroll ? ScrollMode.VERTICAL : ScrollMode.PAGE;
-      applyDefaultZoom();
-      const target = clamp(initialPageRef.current, 1, pdfDocumentRef.current?.numPages || 1);
-      if (target > 1) pdfViewer.currentPageNumber = target;
+      const memory = paperMemory(paperId);
+      if (Number.isFinite(memory.zoom)) {
+        pdfViewer.currentScale = clamp(memory.zoom, SCALE_MIN, SCALE_MAX);
+        setScale(pdfViewer.currentScale);
+      } else {
+        applyDefaultZoom();
+      }
+      const target = clamp(requestedPageRef.current ?? initialPageRef.current, 1, pdfDocumentRef.current?.numPages || 1);
+      requestedPageRef.current = null;
+      const location = memory.location;
+      if (location?.pageNumber === target && Number.isFinite(location.top)) {
+        pdfViewer.scrollPageIntoView({
+          pageNumber: target,
+          destArray: [null, { name: 'XYZ' }, location.left ?? null, location.top, null],
+          allowNegativeOffset: true,
+        });
+      } else if (target > 1) {
+        pdfViewer.currentPageNumber = target;
+      }
+      positionRestored = true;
+    };
+    // pdf.js reports the view position (page + top/left in PDF units) as you scroll; remember it.
+    const onUpdateViewArea = ({ location }) => {
+      if (!positionRestored || !location?.pageNumber) return;
+      rememberPaper(paperId, { location: { pageNumber: location.pageNumber, top: location.top, left: location.left } });
     };
     const onPageChanging = ({ pageNumber }) => {
       setPage(pageNumber);
       onPageProgress?.({ page: pageNumber, totalPages: pdfDocumentRef.current?.numPages || 0 });
     };
     const onScaleChanging = ({ scale: nextScale }) => setScale(nextScale || pdfViewer.currentScale || 1);
-    const onPageRendered = () => renderHighlightOverlays();
+    // pdf.js redraws pages one at a time (scrolling, zooming); re-add highlights to that page only.
+    const onPageRendered = ({ pageNumber }) => renderHighlightLayer(pageNumber);
     const onFindState = ({ state, matchesCount }) => {
       if (!findQueryRef.current.trim()) {
         setFindStatus('');
@@ -185,6 +281,7 @@ const PdfViewer = forwardRef(function PdfViewer(
     };
 
     eventBus._on('pagesinit', onPagesInit);
+    eventBus._on('updateviewarea', onUpdateViewArea);
     eventBus._on('pagechanging', onPageChanging);
     eventBus._on('scalechanging', onScaleChanging);
     eventBus._on('pagerendered', onPageRendered);
@@ -202,9 +299,14 @@ const PdfViewer = forwardRef(function PdfViewer(
       setFindStatus('');
 
       try {
+        // Reader slots preload PDF bytes; anything else streams from the URL as before.
+        const source = await pdfSource(pdfUrl);
+        if (cancelled) return;
         const task = getDocument({
-          url: pdfUrl,
+          ...source,
           stopAtErrors: false,
+          // One worker for the whole session instead of a new one per paper (see lib/pdfWorker.js).
+          worker: getSharedPdfWorker(),
         });
         loadingTaskRef.current = task;
         const pdfDocument = await task.promise;
@@ -253,6 +355,7 @@ const PdfViewer = forwardRef(function PdfViewer(
       cancelled = true;
       abortController.abort();
       eventBus._off?.('pagesinit', onPagesInit);
+      eventBus._off?.('updateviewarea', onUpdateViewArea);
       eventBus._off?.('pagechanging', onPageChanging);
       eventBus._off?.('scalechanging', onScaleChanging);
       eventBus._off?.('pagerendered', onPageRendered);
@@ -270,7 +373,7 @@ const PdfViewer = forwardRef(function PdfViewer(
       findControllerRef.current = null;
       eventBusRef.current = null;
     };
-  }, [pdfUrl, continuousScroll, onPageProgress, onDocumentOutline]);
+  }, [pdfUrl, continuousScroll, onPageProgress, onDocumentOutline, reloadNonce]);
 
   useEffect(() => {
     onToolbarState?.({
@@ -278,30 +381,175 @@ const PdfViewer = forwardRef(function PdfViewer(
       page,
       numPages,
       highlightMode,
+      bookmarks,
+      bookmarksReady,
+      bookmarkBusy,
+      figureMode,
       pdfDarkMode,
       highlightsCount: highlights.length,
       docReady: Boolean(pdfDocumentRef.current && !loading && !error),
       loading,
       error: Boolean(error),
     });
-  }, [scale, page, numPages, highlightMode, highlights.length, pdfDarkMode, loading, error, onToolbarState]);
+  }, [scale, page, numPages, highlightMode, highlights.length, pdfDarkMode, loading, error, onToolbarState, bookmarks, bookmarksReady, bookmarkBusy, figureMode]);
 
+  // Highlights changed (or the document loaded): redraw the highlight layers on every page that has one.
   useEffect(() => {
     renderHighlightOverlays();
-  }, [highlights, scale, numPages]);
+  }, [highlights, numPages]);
 
+  // Remember PDF dark mode for every paper you open next (see lib/readerSession.js).
+  useEffect(() => {
+    rememberLayout({ pdfDarkMode });
+  }, [pdfDarkMode]);
+
+  // Ctrl+scroll (and trackpad pinch, which arrives as Ctrl+scroll) zooms around the cursor.
+  // updateScale with a drawing delay stretches the pages already drawn and only redraws them sharp once
+  // you stop, instead of redrawing every page on every scroll step (same path as iPad pinch below).
+  // The zoom step follows how far you scrolled, so trackpads zoom smoothly and a mouse notch is ~1.2x.
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return undefined;
     const onWheel = (event) => {
       if (!event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
-      const current = pdfViewerRef.current?.currentScale || scale;
-      setViewerScale(event.deltaY > 0 ? current / SCALE_STEP : current * SCALE_STEP);
+      const viewer = pdfViewerRef.current;
+      if (!viewer?.pdfDocument) return;
+      const deltaPixels = event.deltaMode === 1 ? event.deltaY * 33 : event.deltaY;
+      const current = viewer.currentScale;
+      const target = clamp(current * Math.exp(-clamp(deltaPixels, -150, 150) * 0.002), SCALE_MIN, SCALE_MAX);
+      if (Math.abs(target - current) < 0.001) return;
+      viewer.updateScale({ scaleFactor: target / current, origin: [event.clientX, event.clientY], drawingDelay: 250 });
+      rememberPaper(paperId, { zoom: viewer.currentScale });
     };
     container.addEventListener('wheel', onWheel, { passive: false });
     return () => container.removeEventListener('wheel', onWheel);
-  }, [scale]);
+  }, [paperId]);
+
+  // Fit-to-panel zoom (page width / page fit / auto) follows the panel: dragging the split, switching
+  // views (1/2/3) or resizing the window refits the page once the size settles. A zoom you set yourself
+  // (a number, not a preset) is left alone.
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container || typeof ResizeObserver === 'undefined') return undefined;
+    let timer = null;
+    const observer = new ResizeObserver(() => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        const viewer = pdfViewerRef.current;
+        if (!viewer?.pdfDocument || !FIT_PRESETS.has(viewer.currentScaleValue)) return;
+        viewer.currentScaleValue = viewer.currentScaleValue;
+      }, 120);
+    });
+    observer.observe(container);
+    return () => {
+      clearTimeout(timer);
+      observer.disconnect();
+    };
+  }, []);
+
+  // Holding j/k (or the arrow keys) scrolls: a tap moves one smooth step; holding turns into one
+  // continuous scroll until you let go, instead of key-repeat smooth scrolls piling up and stuttering.
+  const holdScrollRef = useRef({ timer: null, frame: null });
+  function stopHoldScroll() {
+    clearTimeout(holdScrollRef.current.timer);
+    cancelAnimationFrame(holdScrollRef.current.frame);
+    holdScrollRef.current = { timer: null, frame: null };
+  }
+  function startHoldScroll(direction, isRepeat) {
+    if (isRepeat) return;
+    stopHoldScroll();
+    const container = containerRef.current;
+    if (!container) return;
+    container.scrollBy({ top: direction * 140, behavior: 'smooth' });
+    holdScrollRef.current.timer = setTimeout(() => {
+      let last = performance.now();
+      const step = (now) => {
+        container.scrollTop += direction * HOLD_SCROLL_PX_PER_MS * (now - last);
+        last = now;
+        holdScrollRef.current.frame = requestAnimationFrame(step);
+      };
+      holdScrollRef.current.frame = requestAnimationFrame(step);
+    }, HOLD_SCROLL_DELAY_MS);
+  }
+  useEffect(() => {
+    const onKeyUp = (event) => {
+      if (['j', 'k', 'J', 'K', 'ArrowDown', 'ArrowUp'].includes(event.key)) stopHoldScroll();
+    };
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', stopHoldScroll);
+    return () => {
+      stopHoldScroll();
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', stopHoldScroll);
+    };
+  }, []);
+
+  // iPad: pinch zooms the PDF (around the fingers) instead of the whole page.
+  // Safari's gesture* events carry a cumulative `scale`; cancelling them stops
+  // the browser's own page zoom. Desktop keeps Ctrl+wheel above.
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!IS_IPAD || !container) return undefined;
+    let lastGestureScale = 1;
+    const onGestureStart = (event) => {
+      event.preventDefault();
+      lastGestureScale = 1;
+    };
+    const onGestureChange = (event) => {
+      event.preventDefault();
+      const viewer = pdfViewerRef.current;
+      if (!viewer?.pdfDocument || !event.scale) return;
+      const current = viewer.currentScale;
+      const target = clamp(current * (event.scale / lastGestureScale), SCALE_MIN, SCALE_MAX);
+      lastGestureScale = event.scale;
+      if (Math.abs(target - current) < 0.005) return;
+      viewer.updateScale({ scaleFactor: target / current, origin: [event.clientX, event.clientY], drawingDelay: 300 });
+    };
+    const onGestureEnd = (event) => {
+      event.preventDefault();
+      const viewer = pdfViewerRef.current;
+      if (!viewer) return;
+      setScale(viewer.currentScale);
+      rememberPaper(paperId, { zoom: viewer.currentScale });
+      captureAction('pdf_zoom', { route: 'reader', paperId, scale: Number(viewer.currentScale.toFixed(3)), source: 'pinch' });
+    };
+    container.addEventListener('gesturestart', onGestureStart, { passive: false });
+    container.addEventListener('gesturechange', onGestureChange, { passive: false });
+    container.addEventListener('gestureend', onGestureEnd, { passive: false });
+    return () => {
+      container.removeEventListener('gesturestart', onGestureStart);
+      container.removeEventListener('gesturechange', onGestureChange);
+      container.removeEventListener('gestureend', onGestureEnd);
+    };
+  }, [paperId]);
+
+  // iPad: text is selected by long-press and dragging handles, which never
+  // fires a mouseup, so in highlight mode we watch the selection instead and
+  // open the highlight popup once it settles.
+  useEffect(() => {
+    if (!IS_IPAD || !highlightMode) return undefined;
+    let timer = null;
+    const onSelectionChange = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        const selection = window.getSelection();
+        if (!selection || selection.isCollapsed || selection.rangeCount === 0) return;
+        if (!containerRef.current?.contains(selection.anchorNode)) return;
+        const rects = selection.getRangeAt(selection.rangeCount - 1).getClientRects();
+        const last = rects[rects.length - 1];
+        if (!last) return;
+        // Put the popup under the end of the selection, clear of iOS's Copy menu.
+        const pending = buildPendingHighlight(selection, { clientX: last.left, clientY: last.bottom + 24 });
+        if (pending) setPendingHighlight(pending);
+      }, 450);
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('selectionchange', onSelectionChange);
+    };
+  }, [highlightMode]);
 
   useEffect(() => {
     if (!findOpen || !findQuery.trim()) return;
@@ -327,6 +575,7 @@ const PdfViewer = forwardRef(function PdfViewer(
     if (!viewer) return;
     viewer.currentScale = clamp(nextScale, SCALE_MIN, SCALE_MAX);
     setScale(viewer.currentScale);
+    rememberPaper(paperId, { zoom: viewer.currentScale });
     captureAction('pdf_zoom', {
       route: 'reader',
       paperId,
@@ -336,7 +585,7 @@ const PdfViewer = forwardRef(function PdfViewer(
 
   function jumpToPage(nextPage) {
     const viewer = pdfViewerRef.current;
-    if (!viewer || !numPages) return;
+    if (!viewer || !numPages) { requestedPageRef.current = Number(nextPage) || 1; return; }
     const targetPage = clamp(Number(nextPage) || 1, 1, numPages);
     viewer.currentPageNumber = targetPage;
     captureAction('pdf_jump_to_page', {
@@ -356,9 +605,9 @@ const PdfViewer = forwardRef(function PdfViewer(
       const resolvedDestination = typeof destination === 'string'
         ? await document.getDestination(destination)
         : destination;
-      if (!Array.isArray(resolvedDestination) || !resolvedDestination[0]) return;
+      if (!Array.isArray(resolvedDestination) || resolvedDestination[0] == null) return;
 
-      const pageIndex = await document.getPageIndex(resolvedDestination[0]);
+      const pageIndex = typeof resolvedDestination[0] === 'number' ? resolvedDestination[0] : await document.getPageIndex(resolvedDestination[0]);
       const pageNumber = pageIndex + 1;
       viewer.scrollPageIntoView({ pageNumber, destArray: resolvedDestination });
       captureAction('pdf_jump_to_outline', { route: 'reader', paperId, page: pageNumber });
@@ -395,47 +644,44 @@ const PdfViewer = forwardRef(function PdfViewer(
     return 'rgba(250, 204, 21, 0.34)';
   }
 
+  // Draw one page's highlight layer: remove the old one, then add a mark per saved rectangle.
+  // Marks are positioned in % of the page, so they stay right at any zoom.
+  function renderHighlightLayer(pageNumber) {
+    const viewer = viewerRef.current;
+    if (!viewer || !pageNumber) return;
+    const pageEl = viewer.querySelector(`.page[data-page-number="${pageNumber}"]`);
+    if (!pageEl) return;
+    pageEl.querySelector('.readxiv-pdf-highlight-layer')?.remove();
+    const pageHighlights = highlightsRef.current.filter((highlight) => Number(highlight.page) === pageNumber);
+    if (!pageHighlights.length) return;
+
+    const layer = document.createElement('div');
+    layer.className = 'readxiv-pdf-highlight-layer';
+    layer.setAttribute('aria-hidden', 'true');
+    for (const highlight of pageHighlights) {
+      const rects = Array.isArray(highlight.rect?.rects) ? highlight.rect.rects : [];
+      for (const rect of rects) {
+        const mark = document.createElement('div');
+        mark.className = 'readxiv-pdf-highlight-mark';
+        mark.dataset.highlightId = highlight.id;
+        mark.style.left = `${rect.left}%`;
+        mark.style.top = `${rect.top}%`;
+        mark.style.width = `${rect.width}%`;
+        mark.style.height = `${rect.height}%`;
+        mark.style.background = getHighlightColor(highlight.color);
+        layer.appendChild(mark);
+      }
+    }
+    pageEl.appendChild(layer);
+  }
+
+  // Redraw every page's highlight layer (after highlights are added, deleted or first loaded).
   function renderHighlightOverlays() {
     const viewer = viewerRef.current;
     if (!viewer) return;
     viewer.querySelectorAll('.readxiv-pdf-highlight-layer').forEach((node) => node.remove());
-
-    const byPage = new Map();
-    for (const highlight of highlightsRef.current) {
-      const pageNumber = Number(highlight.page);
-      if (!pageNumber) continue;
-      if (!byPage.has(pageNumber)) byPage.set(pageNumber, []);
-      byPage.get(pageNumber).push(highlight);
-    }
-
-    for (const [pageNumber, pageHighlights] of byPage.entries()) {
-      const pageEl = viewer.querySelector(`.page[data-page-number="${pageNumber}"]`);
-      if (!pageEl) continue;
-      const layer = document.createElement('div');
-      layer.className = 'readxiv-pdf-highlight-layer';
-      layer.setAttribute('aria-hidden', 'true');
-      pageEl.appendChild(layer);
-
-      for (const highlight of pageHighlights) {
-        const rects = Array.isArray(highlight.rect?.rects) ? highlight.rect.rects : [];
-        for (const rect of rects) {
-          const mark = document.createElement('button');
-          mark.type = 'button';
-          mark.className = 'readxiv-pdf-highlight-mark';
-          mark.style.left = `${rect.left}%`;
-          mark.style.top = `${rect.top}%`;
-          mark.style.width = `${rect.width}%`;
-          mark.style.height = `${rect.height}%`;
-          mark.style.background = getHighlightColor(highlight.color);
-          mark.title = highlight.note || highlight.text || 'Highlight';
-          mark.addEventListener('click', (event) => {
-            event.stopPropagation();
-            onInsertQuote?.({ text: highlight.text, page: pageNumber });
-          });
-          layer.appendChild(mark);
-        }
-      }
-    }
+    const pages = new Set(highlightsRef.current.map((highlight) => Number(highlight.page)).filter(Boolean));
+    pages.forEach((pageNumber) => renderHighlightLayer(pageNumber));
   }
 
   function buildPendingHighlight(selection, event) {
@@ -481,10 +727,13 @@ const PdfViewer = forwardRef(function PdfViewer(
     };
   }
 
+  // Save the pending highlight (one record per page it spans). On failure the popup stays open with an
+  // error so nothing is silently lost; pages that did save are removed from it so Save again won't
+  // create duplicates.
   async function savePendingHighlight({ insertQuote = false } = {}) {
     if (!pendingHighlight || !paperId) return;
+    const created = [];
     try {
-      const created = [];
       for (const group of pendingHighlight.groups) {
         const { data } = await axios.post(`/api/reader/${encodeURIComponent(paperId)}/highlights`, {
           page: group.pageNumber,
@@ -505,24 +754,199 @@ const PdfViewer = forwardRef(function PdfViewer(
         pages: pendingHighlight.groups.length,
         quoteInserted: insertQuote,
       });
+      setPendingHighlight(null);
+      window.getSelection()?.removeAllRanges();
     } catch (error) {
       captureAppError(error, {
         route: 'reader',
         source: 'pdf_highlight_create',
         paperId,
       });
-    } finally {
-      setPendingHighlight(null);
-      window.getSelection()?.removeAllRanges();
+      if (created.length) setHighlights((prev) => [...prev, ...created]);
+      const savedPages = new Set(created.map((item) => Number(item.page)));
+      setPendingHighlight((prev) => prev && {
+        ...prev,
+        groups: prev.groups.filter((group) => !savedPages.has(group.pageNumber)),
+        error: 'Could not save this highlight. Try again.',
+      });
     }
   }
 
+  // Clicking (or tapping) a saved highlight opens its menu. Highlight marks don't take clicks themselves,
+  // so text under them stays selectable; instead we check whether the click landed inside one.
+  function findHighlightAt(clientX, clientY) {
+    const marks = viewerRef.current?.querySelectorAll('.readxiv-pdf-highlight-mark') || [];
+    for (const mark of marks) {
+      const box = mark.getBoundingClientRect();
+      if (clientX >= box.left && clientX <= box.right && clientY >= box.top && clientY <= box.bottom) {
+        return highlightsRef.current.find((item) => item.id === mark.dataset.highlightId) || null;
+      }
+    }
+    return null;
+  }
+
+  function handlePdfClick(event) {
+    if (pendingHighlight) return;
+    const selection = window.getSelection();
+    if (selection && !selection.isCollapsed) return;
+    const highlight = findHighlightAt(event.clientX, event.clientY);
+    if (!highlight) {
+      setActiveHighlight(null);
+      return;
+    }
+    const rootBox = rootRef.current.getBoundingClientRect();
+    setActiveHighlight({
+      highlight,
+      x: clamp(event.clientX - rootBox.left + 12, 12, rootBox.width - 260),
+      y: clamp(event.clientY - rootBox.top + 12, 12, rootBox.height - 180),
+      busy: false,
+      error: null,
+    });
+  }
+
+  // PDF annotations are transparent links over the text layer. Read only the
+  // characters beneath the clicked annotation to recognize numeric/author-year
+  // citations even when the PDF uses unnamed destinations.
+  function capturePdfLinkLabel(event) {
+    clickedLinkLabelRef.current = '';
+    const link = event.target.closest?.('.annotationLayer a');
+    if (!link) return;
+    const box = link.getBoundingClientRect();
+    const pageElement = link.closest('.page');
+    const characters = [];
+    for (const span of pageElement?.querySelectorAll('.textLayer span') || []) {
+      const spanBox = span.getBoundingClientRect();
+      if (spanBox.bottom < box.top || spanBox.top > box.bottom || spanBox.right < box.left || spanBox.left > box.right) continue;
+      for (const textNode of span.childNodes) {
+        if (textNode.nodeType !== Node.TEXT_NODE) continue;
+        for (let index = 0; index < textNode.length; index += 1) {
+          const range = document.createRange();
+          range.setStart(textNode, index); range.setEnd(textNode, index + 1);
+          const character = range.getBoundingClientRect();
+          const centerX = (character.left + character.right) / 2;
+          if (centerX >= box.left - 1 && centerX <= box.right + 1) characters.push(textNode.textContent[index]);
+        }
+      }
+    }
+    clickedLinkLabelRef.current = characters.join('').trim();
+  }
+
+  async function deleteActiveHighlight() {
+    const highlight = activeHighlight?.highlight;
+    if (!highlight || !paperId) return;
+    setActiveHighlight((prev) => prev && { ...prev, busy: true, error: null });
+    try {
+      await axios.delete(`/api/reader/${encodeURIComponent(paperId)}/highlights/${encodeURIComponent(highlight.id)}`);
+      setHighlights((prev) => prev.filter((item) => item.id !== highlight.id));
+      setActiveHighlight(null);
+      captureAction('pdf_highlight_delete', { route: 'reader', paperId });
+    } catch (error) {
+      captureAppError(error, { route: 'reader', source: 'pdf_highlight_delete', paperId });
+      setActiveHighlight((prev) => prev && { ...prev, busy: false, error: 'Could not delete. Try again.' });
+    }
+  }
+
+  function quoteActiveHighlight() {
+    const highlight = activeHighlight?.highlight;
+    if (!highlight) return;
+    onInsertQuote?.({ text: highlight.text, page: Number(highlight.page) });
+    setActiveHighlight(null);
+  }
+
+  // While a highlight popup is open, Esc closes it (instead of leaving the Reader).
+  useEffect(() => {
+    if (!pendingHighlight && !activeHighlight && !figureMode) return undefined;
+    const onKeyDown = (event) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      setPendingHighlight(null);
+      setActiveHighlight(null);
+      setFigureMode(false);
+      setFigureSelection(null);
+      figureDragRef.current = null;
+      window.getSelection()?.removeAllRanges();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [pendingHighlight, activeHighlight, figureMode]);
+
   function handleSelectionMouseUp(event) {
-    if (!highlightMode) return;
+    if (!highlightMode || figureMode) return;
     const selection = window.getSelection();
     if (!selection || selection.isCollapsed) return;
     const pending = buildPendingHighlight(selection, event);
     if (pending) setPendingHighlight(pending);
+  }
+
+  // Select one rectangle on one PDF page. Coordinates remain relative to the
+  // page, so the crop is independent of zoom, display density, and dark mode.
+  function startFigureSelection(event) {
+    if (!figureMode || figureBusy || event.button !== 0) return;
+    const pageElement = event.target.closest?.('.page');
+    if (!pageElement) return;
+    event.preventDefault();
+    const box = pageElement.getBoundingClientRect();
+    const selection = { page: Number(pageElement.dataset.pageNumber), startX: clamp((event.clientX - box.left) / box.width, 0, 1), startY: clamp((event.clientY - box.top) / box.height, 0, 1), x: 0, y: 0, width: 0, height: 0 };
+    figureDragRef.current = selection;
+    setFigureSelection(selection);
+    setFigureError('');
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+
+  function moveFigureSelection(event) {
+    const selection = figureDragRef.current;
+    if (!selection) return;
+    const pageElement = viewerRef.current?.querySelector(`.page[data-page-number="${selection.page}"]`);
+    if (!pageElement) return;
+    const box = pageElement.getBoundingClientRect();
+    const endX = clamp((event.clientX - box.left) / box.width, 0, 1);
+    const endY = clamp((event.clientY - box.top) / box.height, 0, 1);
+    const next = { ...selection, x: Math.min(selection.startX, endX), y: Math.min(selection.startY, endY), width: Math.abs(endX - selection.startX), height: Math.abs(endY - selection.startY) };
+    figureDragRef.current = next;
+    setFigureSelection(next);
+  }
+
+  function finishFigureSelection(event) {
+    if (!figureDragRef.current) return;
+    moveFigureSelection(event);
+    const selection = figureDragRef.current;
+    const pageElement = viewerRef.current?.querySelector(`.page[data-page-number="${selection.page}"]`);
+    const box = pageElement?.getBoundingClientRect();
+    if (!box || selection.width * box.width < 12 || selection.height * box.height < 12) {
+      setFigureSelection(null);
+      setFigureError('Drag a larger rectangle around the figure.');
+    }
+    figureDragRef.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+  }
+
+  async function insertSelectedFigure() {
+    if (!figureSelection?.width || figureBusy) return;
+    const selected = figureSelection;
+    setFigureBusy(true);
+    setFigureError('');
+    try {
+      // Render the selected page at 2x for a sharp crop, including pages that
+      // PDF.js has not drawn at full resolution after a zoom.
+      const pdfPage = await pdfDocumentRef.current.getPage(selected.page);
+      const viewport = pdfPage.getViewport({ scale: 2 });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.ceil(viewport.width * selected.width);
+      canvas.height = Math.ceil(viewport.height * selected.height);
+      await pdfPage.render({ canvasContext: canvas.getContext('2d'), viewport,
+        transform: [1, 0, 0, 1, -viewport.width * selected.x, -viewport.height * selected.y] }).promise;
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+      if (!blob) throw new Error('Could not create the figure image.');
+      const form = new FormData();
+      form.append('image', blob, `page-${selected.page}-figure.png`);
+      const { data } = await axios.post('/api/reader/images', form);
+      onInsertFigure?.({ url: data.url, page: selected.page });
+      setFigureSelection(null);
+      setFigureMode(false);
+    } catch (error) {
+      setFigureError(error.response?.data?.error || error.message || 'Could not add the figure. Try again.');
+    } finally { setFigureBusy(false); }
   }
 
   async function copyPageToClipboard() {
@@ -541,7 +965,9 @@ const PdfViewer = forwardRef(function PdfViewer(
           if (!blob) return;
           await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
           captureAction('copy_pdf_page_to_clipboard', { route: 'reader', paperId, page });
+          onNotify?.(`Page ${page} copied`, 'success');
         } catch (error) {
+          onNotify?.('Could not copy the page', 'error');
           captureAppError(error, {
             route: 'reader',
             source: 'copy_pdf_page_to_clipboard',
@@ -561,6 +987,7 @@ const PdfViewer = forwardRef(function PdfViewer(
         page,
       });
       // Clipboard/image APIs are best-effort and vary by browser/Electron version.
+      onNotify?.('Could not copy the page', 'error');
     }
   }
 
@@ -574,12 +1001,23 @@ const PdfViewer = forwardRef(function PdfViewer(
     toggleHighlightMode: () => {
       setHighlightMode((value) => !value);
       setPendingHighlight(null);
+      setFigureMode(false);
+      setFigureSelection(null);
     },
     openFind: () => {
       setFindOpen(true);
       requestAnimationFrame(() => rootRef.current?.querySelector('[data-pdf-find-input]')?.focus());
     },
     copyPageToClipboard,
+    togglePageBookmark,
+    toggleFigureMode: () => {
+      setFigureMode((value) => !value);
+      setFigureSelection(null);
+      setFigureError('');
+      setPendingHighlight(null);
+      setActiveHighlight(null);
+      setHighlightMode(false);
+    },
     handleKeyDown: (event) => {
       if (!pdfViewerRef.current) return;
       const meta = event.ctrlKey || event.metaKey;
@@ -608,10 +1046,10 @@ const PdfViewer = forwardRef(function PdfViewer(
         }
       } else if (event.key === 'j' || event.key === 'ArrowDown') {
         event.preventDefault();
-        containerRef.current?.scrollBy({ top: 140, behavior: 'smooth' });
+        startHoldScroll(1, event.repeat);
       } else if (event.key === 'k' || event.key === 'ArrowUp') {
         event.preventDefault();
-        containerRef.current?.scrollBy({ top: -140, behavior: 'smooth' });
+        startHoldScroll(-1, event.repeat);
       } else if (event.key === '+' || event.key === '=') {
         event.preventDefault();
         setViewerScale((pdfViewerRef.current?.currentScale || scale) * SCALE_STEP);
@@ -623,6 +1061,7 @@ const PdfViewer = forwardRef(function PdfViewer(
         if (pdfViewerRef.current) {
           pdfViewerRef.current.currentScaleValue = toPdfJsZoomPreset(defaultZoomRef.current);
           setScale(pdfViewerRef.current.currentScale || 1);
+          rememberPaper(paperId, { zoom: null });
         }
       } else if (event.key === 'G' && event.shiftKey) {
         event.preventDefault();
@@ -634,7 +1073,7 @@ const PdfViewer = forwardRef(function PdfViewer(
   return (
     <div
       ref={rootRef}
-      className={`readxiv-pdfjs-root ${pdfDarkMode ? 'readxiv-pdfjs-dark' : ''} ${highlightMode ? 'readxiv-pdfjs-highlight-mode' : ''}`}
+      className={`readxiv-pdfjs-root ${pdfDarkMode ? 'readxiv-pdfjs-dark' : ''} ${highlightMode ? 'readxiv-pdfjs-highlight-mode' : ''} ${figureMode ? 'readxiv-pdfjs-figure-mode' : ''}`}
       aria-label={paperTitle ? `PDF viewer for ${paperTitle}` : 'PDF viewer'}
     >
       {findOpen && (
@@ -682,12 +1121,27 @@ const PdfViewer = forwardRef(function PdfViewer(
       {loading && (
         <div className="readxiv-pdfjs-status">
           <div className="h-2 w-36 rounded skeleton-shimmer" />
-          <span>Loading PDF...</span>
+          <span>Loading PDF…</span>
         </div>
       )}
-      {error && <div className="readxiv-pdfjs-status text-red-300">{error}</div>}
+      {error && (
+        <div className="readxiv-pdfjs-status text-red-300">
+          <span>Could not open this PDF: {error}</span>
+          <button type="button" className="readxiv-pdfjs-find-button" onClick={() => setReloadNonce((value) => value + 1)}>
+            Try again
+          </button>
+        </div>
+      )}
       {highlightMode && !pendingHighlight && (
         <div className="readxiv-pdfjs-highlight-hint">Select text to highlight</div>
+      )}
+      {figureMode && (
+        <div className="reader-figure-controls" role="region" aria-label="Figure selection">
+          <span>{figureBusy ? 'Adding figure…' : 'Drag a rectangle around a figure.'}</span>
+          {figureSelection?.width > 0 && !figureDragRef.current && <button type="button" disabled={figureBusy} onClick={insertSelectedFigure}>Add figure to notes</button>}
+          <button type="button" disabled={figureBusy} onClick={() => { setFigureMode(false); setFigureSelection(null); figureDragRef.current = null; }}>Cancel</button>
+          {figureError && <span role="alert">{figureError}</span>}
+        </div>
       )}
       {pendingHighlight && (
         <div
@@ -695,6 +1149,7 @@ const PdfViewer = forwardRef(function PdfViewer(
           style={{ left: `${pendingHighlight.x}px`, top: `${pendingHighlight.y}px` }}
         >
           <div className="readxiv-pdfjs-highlight-text">{pendingHighlight.text}</div>
+          {pendingHighlight.error && <div className="mb-2 text-very-small text-danger" role="alert">{pendingHighlight.error}</div>}
           <textarea
             value={pendingHighlight.note}
             onChange={(event) => setPendingHighlight((prev) => ({ ...prev, note: event.target.value }))}
@@ -732,17 +1187,61 @@ const PdfViewer = forwardRef(function PdfViewer(
           </div>
         </div>
       )}
+      {activeHighlight && (
+        <div
+          className="readxiv-pdfjs-highlight-popover"
+          style={{ left: `${activeHighlight.x}px`, top: `${activeHighlight.y}px` }}
+          role="dialog"
+          aria-label="Highlight"
+        >
+          <div className="readxiv-pdfjs-highlight-text">{activeHighlight.highlight.text}</div>
+          {activeHighlight.highlight.note && (
+            <div className="mb-2 text-very-small text-muted">{activeHighlight.highlight.note}</div>
+          )}
+          {activeHighlight.error && <div className="mb-2 text-very-small text-danger" role="alert">{activeHighlight.error}</div>}
+          <div className="readxiv-pdfjs-highlight-actions">
+            <button type="button" onClick={quoteActiveHighlight} className="readxiv-pdfjs-highlight-button" disabled={activeHighlight.busy}>
+              Quote into notes
+            </button>
+            <button type="button" onClick={deleteActiveHighlight} className="readxiv-pdfjs-highlight-button text-danger" disabled={activeHighlight.busy}>
+              {activeHighlight.busy ? 'Deleting…' : 'Delete'}
+            </button>
+            <button type="button" onClick={() => setActiveHighlight(null)} className="readxiv-pdfjs-highlight-button">
+              Close
+            </button>
+          </div>
+        </div>
+      )}
       <div
         ref={containerRef}
         tabIndex={0}
         data-pdf-scroll
         className="readxiv-pdfjs-container"
         onMouseUp={handleSelectionMouseUp}
+        onClick={handlePdfClick}
+        onClickCapture={capturePdfLinkLabel}
+        onPointerDown={startFigureSelection}
+        onPointerMove={moveFigureSelection}
+        onPointerUp={finishFigureSelection}
+        onPointerCancel={() => { figureDragRef.current = null; setFigureSelection(null); }}
       >
         <div ref={viewerRef} className="pdfViewer" />
+        {figureSelection && <FigureSelectionBox selection={figureSelection} viewerRef={viewerRef} containerRef={containerRef} />}
       </div>
     </div>
   );
 });
 
 export default PdfViewer;
+
+function FigureSelectionBox({ selection, viewerRef, containerRef }) {
+  const pageElement = viewerRef.current?.querySelector(`.page[data-page-number="${selection.page}"]`);
+  const box = pageElement?.getBoundingClientRect();
+  const containerBox = containerRef.current?.getBoundingClientRect();
+  if (!box || !containerBox) return null;
+  return <div className="reader-figure-selection" aria-hidden="true" style={{
+    left: box.left - containerBox.left + containerRef.current.scrollLeft + box.width * selection.x,
+    top: box.top - containerBox.top + containerRef.current.scrollTop + box.height * selection.y,
+    width: box.width * selection.width, height: box.height * selection.height,
+  }} />;
+}

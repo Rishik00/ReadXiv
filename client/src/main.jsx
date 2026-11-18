@@ -23,6 +23,10 @@ import '@fontsource/atkinson-hyperlegible/latin-400-italic.css'
 import '@fontsource/atkinson-hyperlegible/latin-700.css'
 
 import App from './App.jsx'
+import { IS_IPAD } from './lib/device'
+
+// Lets CSS scope touch-only styles with [data-device='ipad'].
+if (IS_IPAD) document.documentElement.setAttribute('data-device', 'ipad')
 import './index.css'
 
 // Question (answered): Is this necessary? What are we doing with this? 

@@ -10,6 +10,7 @@ import fs from 'fs-extra';
 import path from 'path';
 import multer from 'multer';
 import { PAPYRUS_DIR } from '../db.js';
+import { applyLibraryFilters, normalizeCollectionName, parseLibraryQuery } from '../utils/libraryQuery.js';
 import Fuse from 'fuse.js';
 import { extractArxivId, fetchArxivMetadata } from './arxiv.js';
 import { buildPaperDigestNotes } from '../utils/noteTemplates.js';
@@ -366,8 +367,10 @@ router.get('/', async (req, res) => {
       return res.json({ items, total, page, pageSize, totalPages, query });
     }
 
+    const { filters, keyword } = parseLibraryQuery(query);
     const filteredCollectionJoin = collectionId ? 'JOIN paper_collections pc ON pc.paper_id = papers.id' : '';
-    const filteredCollectionWhere = collectionId ? 'pc.collection_id = ?' : hiddenCollectionClause;
+    // Naming a collection in the query is explicit, so it can reach papers in collections hidden from Library.
+    const filteredCollectionWhere = collectionId ? 'pc.collection_id = ?' : filters.collections ? '1 = 1' : hiddenCollectionClause;
     const filteredCollectionParams = collectionId ? [collectionId] : [];
     const result = db.exec(`SELECT papers.*, (SELECT c.color FROM paper_collections paper_collection_color JOIN collections c ON c.id = paper_collection_color.collection_id WHERE paper_collection_color.paper_id = papers.id ORDER BY paper_collection_color.created_at ASC LIMIT 1) AS collection_color FROM papers ${filteredCollectionJoin} WHERE ${filteredCollectionWhere} ORDER BY created_at DESC`, filteredCollectionParams);
     const columns = result.length > 0 ? result[0].columns : [];
@@ -377,14 +380,21 @@ router.get('/', async (req, res) => {
       return res.json(papers);
     }
 
-    let filtered = papers;
-    if (query) {
-      const fuse = new Fuse(papers, {
+    const collectionNamesByPaper = new Map();
+    if (filters.collections) {
+      const memberships = db.exec('SELECT pc.paper_id, c.name FROM paper_collections pc JOIN collections c ON c.id = pc.collection_id');
+      for (const [paperId, name] of memberships[0]?.values || []) {
+        collectionNamesByPaper.set(paperId, [...(collectionNamesByPaper.get(paperId) || []), normalizeCollectionName(name)]);
+      }
+    }
+    let filtered = applyLibraryFilters(papers, filters, path.join(PAPYRUS_DIR, 'notes'), collectionNamesByPaper);
+    if (keyword) {
+      const fuse = new Fuse(filtered, {
         keys: ['title', 'authors', 'abstract'],
         threshold: 0.3,
         includeScore: true,
       });
-      filtered = fuse.search(query).map((match) => match.item);
+      filtered = fuse.search(keyword).map((match) => match.item);
     }
 
     const total = filtered.length;
@@ -737,6 +747,13 @@ router.patch('/:id', async (req, res) => {
     const updates = { ...(req.body || {}) };
     const allowedFields = ['title', 'authors', 'abstract', 'status', 'tags', 'year', 'deadline', 'scheduled_date', 'citation_count', 'page_count', 'important'];
     let importantChanged = false;
+
+    // Finishing a paper clears its important mark (so it leaves Home's wheel and the reader slots).
+    // Only on the move into done, so re-starring a finished paper sticks.
+    if (updates.status === 'done' && !Object.prototype.hasOwnProperty.call(updates, 'important')) {
+      const current = db.exec('SELECT status FROM papers WHERE id = ?', [req.params.id]);
+      if (current[0]?.values[0]?.[0] !== 'done') updates.important = 0;
+    }
 
     if (Object.prototype.hasOwnProperty.call(updates, 'important')) {
       const existing = db.exec('SELECT important FROM papers WHERE id = ?', [req.params.id]);

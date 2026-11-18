@@ -14,8 +14,10 @@ export function Modal({ as: Component = 'section', open, onClose, className, scr
     const previouslyFocused = document.activeElement
     const focusableSelector = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
     const focusFirst = requestAnimationFrame(() => {
+      // Start on the first real control, not the header's Close button.
       if (!panelRef.current?.contains(document.activeElement)) {
-        panelRef.current?.querySelector(focusableSelector)?.focus()
+        const controls = [...(panelRef.current?.querySelectorAll(focusableSelector) || [])]
+        ;(controls.find((element) => !element.hasAttribute('data-dialog-close')) || controls[0])?.focus()
       }
     })
     const onKeyDown = (event) => {
@@ -71,6 +73,33 @@ export function Modal({ as: Component = 'section', open, onClose, className, scr
 
 export function ModalHeader({ className, ...props }) {
   return <header className={cn('border-b border-divider px-5 py-4', className)} {...props} />
+}
+
+// The one header every dialog uses: optional small caption, the title, optional description, and a
+// Close (×) button on the right. Footers follow one order too: Cancel first, the main action last (right).
+export function DialogHeader({ caption, title, titleId, description, onClose, closeDisabled = false }) {
+  return (
+    <ModalHeader className="flex items-start justify-between gap-4">
+      <div className="min-w-0">
+        {caption && <div className="font-code text-very-small text-text-muted">{caption}</div>}
+        <h2 id={titleId} className={cn('text-large font-semibold text-text', caption && 'mt-1')}>{title}</h2>
+        {description && <p className="mt-1 text-small text-text-muted">{description}</p>}
+      </div>
+      {onClose && (
+        <button
+          type="button"
+          onClick={onClose}
+          disabled={closeDisabled}
+          aria-label="Close"
+          data-dialog-close
+          title="Close (Esc)"
+          className="-mr-1 -mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-surface-2 hover:text-text disabled:opacity-50"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></svg>
+        </button>
+      )}
+    </ModalHeader>
+  )
 }
 
 export function ModalContent({ className, ...props }) {

@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import axios from 'axios'
-import LatexText from '../components/LatexText'
-import EditorialLanding from '../components/EditorialLanding'
+import HomeDesk, { HomeNumbers } from '../components/HomeDesk'
 import { Button } from '../components/ui/button'
-import { Modal, ModalContent, ModalFooter, ModalHeader } from '../components/ui/modal'
 import { captureAction, captureAppError, captureTiming, elapsedSince, startTimer } from '../lib/instrumentation'
+import { findLibraryQueryProblems, hasFilterTokens, suggestLibraryQuery, useCollectionList } from '../lib/libraryQuery'
+import { isKey, isTypingTarget, keyLabel } from '../lib/keymap'
 
 function isArxivInput(val) {
   if (!val?.trim()) return false
@@ -22,12 +22,12 @@ function isHttpsUrl(val) {
 
 function splitImportInputs(value) {
   return value
-    .split(/\s+/)
+    .split(/[\s,]+/)
     .map((item) => item.trim())
     .filter(Boolean)
 }
 
-function getArxivPreviewKey(val) {
+function getArxivId(val) {
   const trimmed = val?.trim() || ''
   const urlMatch = trimmed.match(/arxiv\.org\/(?:abs|pdf)\/(\d{4}\.\d{4,5})(?:v\d+)?/i)
   if (urlMatch) return urlMatch[1]
@@ -35,14 +35,18 @@ function getArxivPreviewKey(val) {
   return idMatch?.[1] || null
 }
 
-const SLASH_COMMANDS = [
-  { id: 'search', slug: 'library', label: 'Library', prefix: '/library ' },
-  { id: 'add', slug: 'add', label: 'Add paper', prefix: '/add ' },
-  { id: 'upload', slug: 'upload', label: 'Upload', prefix: null },
-  { id: 'backup', slug: 'backup', label: 'Backup library', desc: 'Save a local copy of the database', prefix: null },
-  { id: 'help', slug: 'help', label: 'Help', prefix: null },
-  { id: 'collections', slug: 'collections', label: 'Collections', prefix: null },
-]
+// Classify every pasted token so Add mode can show what will be imported before Enter.
+function parseAddInput(text) {
+  const seen = new Set()
+  return splitImportInputs(text).map((token) => {
+    const id = getArxivId(token)
+    const kind = id ? 'arxiv' : isHttpsUrl(token) ? 'link' : 'bad'
+    const key = id || token
+    if (kind !== 'bad' && seen.has(key)) return { token, kind: 'repeat' }
+    seen.add(key)
+    return { token, id, kind }
+  })
+}
 
 let greetingIndexForPageLoad = null
 
@@ -72,36 +76,46 @@ export default function Home({
   focusNonce,
   initialArxivInput,
   onInitialArxivInputConsumed,
+  startInAdd = false,
+  onStartInAddConsumed,
   onSearchQuery,
   addToast,
   collectionContext,
   onClearCollectionContext,
 }) {
-  const [input, setInput] = useState('')
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState(null)
-  const [batchImport, setBatchImport] = useState(null)
-  const [previewData, setPreviewData] = useState(null)
-  const [showHowtoModal, setShowHowtoModal] = useState(false)
+  const [mode, setMode] = useState('find')
+  const [query, setQuery] = useState('')
+  const [addText, setAddText] = useState('')
   const [isFocused, setIsFocused] = useState(false)
-  const [currentMode, setCurrentMode] = useState('normal')
-  const [searchQuery, setSearchQuery] = useState('')
-  const [addQuery, setAddQuery] = useState('')
-  const [previewQuery, setPreviewQuery] = useState('')
-  const [slashSelectedIndex, setSlashSelectedIndex] = useState(0)
-  const [memoryPapers, setMemoryPapers] = useState([])
+  const [loading, setLoading] = useState(false)
+  const [batchImport, setBatchImport] = useState(null)
+  const [recentPapers, setRecentPapers] = useState([])
   const [importantPapers, setImportantPapers] = useState([])
-  const [memorySelectedIndex, setMemorySelectedIndex] = useState(0)
-  const [liveResults, setLiveResults] = useState([])
-  const [liveSelectedIndex, setLiveSelectedIndex] = useState(0)
   const [homeSummary, setHomeSummary] = useState(null)
-  const [deskView, setDeskView] = useState('now')
+  const [liveResults, setLiveResults] = useState([])
+  const [resultIndex, setResultIndex] = useState(0)
+  const [wheelIndex, setWheelIndex] = useState(0)
+  const [flashKey, setFlashKey] = useState(null)
+  const [scene, setScene] = useState(0)
+  const [showKeys, setShowKeys] = useState(() => {
+    try { return localStorage.getItem('readxiv-home-show-keys') === '1' } catch { return false }
+  })
+  const shellRef = useRef(null)
+  const scrollRef = useRef(null)
+  const slotRef = useRef(null)
+  const dockRef = useRef(null)
+  const resultsRef = useRef(null)
   const inputRef = useRef(null)
+  const areaRef = useRef(null)
   const fileInputRef = useRef(null)
-  const slashMenuRef = useRef(null)
   const pollingRef = useRef(null)
-  const previewCacheRef = useRef(new Map())
   const handledInitialArxivInputRef = useRef(null)
+
+  // Errors go to the app's toasts, like every other action's feedback. setError(null) is a no-op,
+  // kept so the add/upload handlers can clear before they start.
+  const setError = useCallback((message) => {
+    if (message) addToast?.(message, 'error')
+  }, [addToast])
 
   const GREETINGS = [
     <>Your brain is a <em>sponge</em>. Feed it papers.</>,
@@ -133,6 +147,7 @@ export default function Home({
   ]
 
   const [greeting] = useState(() => GREETINGS[pickGreetingIndex(GREETINGS.length)])
+  const dateline = useMemo(() => new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' }), [])
 
   useEffect(() => () => {
     if (pollingRef.current) clearInterval(pollingRef.current)
@@ -148,7 +163,7 @@ export default function Home({
       .then(([recentsResult, importantResult, summaryResult]) => {
         if (cancelled) return
         if (recentsResult.status === 'fulfilled') {
-          setMemoryPapers(Array.isArray(recentsResult.value.data) ? recentsResult.value.data : [])
+          setRecentPapers(Array.isArray(recentsResult.value.data) ? recentsResult.value.data : [])
         }
         if (importantResult.status === 'fulfilled') {
           setImportantPapers(Array.isArray(importantResult.value.data) ? importantResult.value.data : [])
@@ -176,36 +191,51 @@ export default function Home({
     }
   }, [refreshHomeData])
 
-  const continuePaper = useMemo(
-    () => memoryPapers.find((paper) => Number(paper.current_page) > 1 || paper.status === 'reading') || memoryPapers[0] || null,
-    [memoryPapers]
+  const continuePaper = useMemo(() => {
+    const fallback = recentPapers.find((paper) => Number(paper.current_page) > 1 || paper.status === 'reading') || recentPapers[0] || null
+    return homeSummary?.continuePaper || fallback
+  }, [homeSummary, recentPapers])
+
+  const wheelPapers = useMemo(
+    () => importantPapers.filter((paper) => paper.id !== continuePaper?.id && Number(paper.important) === 1).slice(0, 10),
+    [continuePaper, importantPapers]
   )
-  const memoryItems = useMemo(
-    () => {
-      const editorialContinue = homeSummary?.continuePaper || continuePaper
-      const papers = [editorialContinue, ...importantPapers].filter(Boolean)
-      return [...new Map(papers.map((paper) => [paper.id, paper])).values()]
-    },
-    [continuePaper, homeSummary, importantPapers]
-  )
-  const liveQuery = currentMode === 'normal' && !isArxivInput(input) && !input.trim().startsWith('/')
-    ? input.trim()
-    : ''
+
+  const selectWheel = useCallback((index) => {
+    const n = wheelPapers.length
+    if (!n) return
+    setWheelIndex(n >= 5 ? ((index % n) + n) % n : Math.max(0, Math.min(index, n - 1)))
+  }, [wheelPapers.length])
+
+  // Relative steps use the functional form so fast repeated J/K presses all land.
+  const stepWheel = useCallback((delta) => {
+    const n = wheelPapers.length
+    if (!n) return
+    setWheelIndex((index) => (n >= 5 ? (((index + delta) % n) + n) % n : Math.max(0, Math.min(index + delta, n - 1))))
+  }, [wheelPapers.length])
+
+  useEffect(() => {
+    if (wheelIndex >= wheelPapers.length) setWheelIndex(0)
+  }, [wheelIndex, wheelPapers.length])
+
+  /* ---------- the bar: Find and Add ---------- */
+
+  // Filter queries (status:reading, notes:yes) only mean something to the Library, so skip live fuzzy search.
+  const isFilterQuery = hasFilterTokens(query)
+  const collectionList = useCollectionList()
+  const querySuggestions = useMemo(() => (mode === 'find' ? suggestLibraryQuery(query, collectionList) : []), [collectionList, mode, query])
+  const liveQuery = mode === 'find' && !isFilterQuery && !isArxivInput(query) && !isHttpsUrl(query) ? query.trim() : ''
 
   useEffect(() => {
     if (liveQuery.length < 2) {
       setLiveResults([])
-      setLiveSelectedIndex(0)
       return undefined
     }
     let cancelled = false
     const timer = setTimeout(() => {
       axios.get('/api/search', { params: { q: liveQuery } })
         .then(({ data }) => {
-          if (!cancelled) {
-            setLiveResults((Array.isArray(data) ? data : []).slice(0, 6))
-            setLiveSelectedIndex(0)
-          }
+          if (!cancelled) setLiveResults((Array.isArray(data) ? data : []).slice(0, 6))
         })
         .catch(() => { if (!cancelled) setLiveResults([]) })
     }, 180)
@@ -215,224 +245,26 @@ export default function Home({
     }
   }, [liveQuery])
 
-  useEffect(() => {
-    if (isFocused || memoryItems.length === 0) return undefined
-    const onMemoryKeyDown = (event) => {
-      if (event.ctrlKey || event.metaKey || event.altKey) return
-      const tag = document.activeElement?.tagName?.toLowerCase()
-      if (tag === 'input' || tag === 'textarea' || document.activeElement?.isContentEditable) return
-      if (event.key === 'j' || event.key === 'ArrowDown') {
-        event.preventDefault()
-        setMemorySelectedIndex((index) => Math.min(index + 1, memoryItems.length - 1))
-      } else if (event.key === 'k' || event.key === 'ArrowUp') {
-        event.preventDefault()
-        setMemorySelectedIndex((index) => Math.max(index - 1, 0))
-      } else if (event.key === 'Enter') {
-        event.preventDefault()
-        openPaper?.(memoryItems[memorySelectedIndex])
-      }
-    }
-    window.addEventListener('keydown', onMemoryKeyDown)
-    return () => window.removeEventListener('keydown', onMemoryKeyDown)
-  }, [isFocused, memoryItems, memorySelectedIndex, openPaper])
-
-  useEffect(() => {
-    if (!focusNonce) return
-    inputRef.current?.focus()
-  }, [focusNonce])
-
-  useEffect(() => {
-    const onSlashKeyDown = (event) => {
-      if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey) return
-      const tag = document.activeElement?.tagName?.toLowerCase()
-      if (tag === 'input' || tag === 'textarea' || document.activeElement?.isContentEditable) return
-      event.preventDefault()
-      setInput('/')
-      setCurrentMode('normal')
-      setIsFocused(true)
-      requestAnimationFrame(() => inputRef.current?.focus())
-    }
-    window.addEventListener('keydown', onSlashKeyDown)
-    return () => window.removeEventListener('keydown', onSlashKeyDown)
+  const clearBar = useCallback(() => {
+    setQuery('')
+    setAddText('')
+    setMode('find')
+    setResultIndex(0)
   }, [])
 
-  // `t` toggles the desk between Reading and Stats (ignored while typing/focused)
-  useEffect(() => {
-    if (isFocused) return undefined
-    const onDeskToggle = (event) => {
-      if (event.ctrlKey || event.metaKey || event.altKey) return
-      const tag = document.activeElement?.tagName?.toLowerCase()
-      if (tag === 'input' || tag === 'textarea' || document.activeElement?.isContentEditable) return
-      if (event.key === 't' || event.key === 'T') {
-        event.preventDefault()
-        setDeskView((current) => (current === 'now' ? 'stats' : 'now'))
-      }
-    }
-    window.addEventListener('keydown', onDeskToggle)
-    return () => window.removeEventListener('keydown', onDeskToggle)
-  }, [isFocused])
+  const enterMode = useCallback((next) => {
+    setMode(next)
+    setIsFocused(true)
+    requestAnimationFrame(() => (next === 'add' ? areaRef.current : inputRef.current)?.focus())
+  }, [])
 
-  useEffect(() => {
-    if (!initialArxivInput) return
-    if (handledInitialArxivInputRef.current === initialArxivInput) return
-    handledInitialArxivInputRef.current = initialArxivInput
-    setInput(initialArxivInput)
-    inputRef.current?.focus()
-    handleArxivAdd(initialArxivInput).finally(() => {
-      onInitialArxivInputConsumed?.()
-    })
-  }, [initialArxivInput])
-
-  useEffect(() => {
-    const val = input.trim()
-    if (val.startsWith('/library ')) {
-      setCurrentMode('search')
-      setSearchQuery(val.substring(9).trim())
-    } else if (val === '/library') {
-      setCurrentMode('search')
-      setSearchQuery('')
-    } else if (val.startsWith('/search ')) {
-      setCurrentMode('search')
-      setSearchQuery(val.substring(8).trim())
-    } else if (val === '/search') {
-      setCurrentMode('search')
-      setSearchQuery('')
-    } else if (val.startsWith('/add ')) {
-      setCurrentMode('add')
-      setAddQuery(val.substring(5).trim())
-    } else if (val === '/add') {
-      setCurrentMode('add')
-      setAddQuery('')
-    } else if (val.startsWith('/preview ')) {
-      setCurrentMode('preview')
-      setPreviewQuery(val.substring(9).trim())
-    } else if (val === '/preview') {
-      setCurrentMode('preview')
-      setPreviewQuery('')
-    } else {
-      setCurrentMode('normal')
-      setSearchQuery('')
-      setAddQuery('')
-      setPreviewQuery('')
-      setPreviewData(null)
-    }
-  }, [input])
-
-  useEffect(() => {
-    const previewKey = getArxivPreviewKey(previewQuery)
-    if (currentMode !== 'preview' || !previewKey) {
-      setPreviewData(null)
-      return
-    }
-    const cached = previewCacheRef.current.get(previewKey)
-    if (cached) {
-      setPreviewData(cached)
-      return
-    }
-    let cancelled = false
-    const timer = setTimeout(async () => {
-      try {
-        const { data } = await axios.get('/api/arxiv/preview', { params: { input: previewQuery } })
-        if (!cancelled) {
-          const nextPreview = { title: data.title, abstract: data.abstract || '' }
-          previewCacheRef.current.set(previewKey, nextPreview)
-          setPreviewData(nextPreview)
-        }
-      } catch {
-        if (!cancelled) setPreviewData(null)
-      }
-    }, 350)
-    return () => {
-      cancelled = true
-      clearTimeout(timer)
-    }
-  }, [previewQuery, currentMode])
-
-  const showSlashMenu =
-    currentMode === 'normal' &&
-    input.length > 0 &&
-    input.startsWith('/') &&
-    !/\s/.test(input.slice(1))
-
-  const slashFilter = showSlashMenu ? input.slice(1).toLowerCase() : ''
-
-  const filteredSlashCommands = useMemo(() => {
-    if (!showSlashMenu) return []
-    if (!slashFilter) return SLASH_COMMANDS
-    return SLASH_COMMANDS.filter(
-      (c) =>
-        c.slug.startsWith(slashFilter) ||
-        c.label.toLowerCase().includes(slashFilter)
-    )
-  }, [showSlashMenu, slashFilter])
-
-  useEffect(() => {
-    if (!showSlashMenu) return
-    setSlashSelectedIndex(0)
-  }, [showSlashMenu, slashFilter])
-
-  useEffect(() => {
-    if (!showSlashMenu || filteredSlashCommands.length === 0) return
-    const el = slashMenuRef.current?.querySelector(`[data-slash-index="${slashSelectedIndex}"]`)
-    el?.scrollIntoView?.({ block: 'nearest', behavior: 'auto' })
-  }, [slashSelectedIndex, showSlashMenu, filteredSlashCommands.length])
-
-  useEffect(() => {
-    if (!showHowtoModal) return
-    const onKeyDown = (e) => {
-      if (e.key === 'Escape') setShowHowtoModal(false)
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [showHowtoModal])
-
-  const applySlashCommand = async (cmd) => {
-    captureAction('home_slash_command', { route: 'home', command: cmd.id })
-    if (cmd.id === 'upload') {
-      fileInputRef.current?.click()
-      setInput('')
-      return
-    }
-    if (cmd.id === 'help') {
-      setPage('help')
-      setInput('')
-      return
-    }
-    if (cmd.id === 'collections') {
-      setPage('collections')
-      setInput('')
-      return
-    }
-    if (cmd.id === 'backup') {
-      setInput('')
-      setLoading(true)
-      try {
-        await axios.post('/api/backup')
-        addToast?.('Backup saved to ~/.papyrus/backups/', 'success')
-      } catch (err) {
-        addToast?.(err.response?.data?.error || 'Backup failed', 'error')
-      } finally {
-        setLoading(false)
-      }
-      return
-    }
-    if (cmd.id === 'howto') {
-      setShowHowtoModal(true)
-      setInput('')
-      return
-    }
-    setInput(cmd.prefix)
-  }
-
-  const handleSearchLaunch = (query) => {
+  const handleSearchLaunch = (searchText) => {
     captureAction('home_search_launch', {
       route: 'home',
-      queryLength: query.trim().length,
+      queryLength: searchText.trim().length,
     })
-    onSearchQuery(query.trim())
-    setInput('')
-    setSearchQuery('')
-    setCurrentMode('normal')
+    onSearchQuery(searchText.trim())
+    clearBar()
     setIsFocused(false)
   }
 
@@ -484,7 +316,7 @@ export default function Home({
         pollingRef.current = pollInterval
       }
 
-      setInput('')
+      clearBar()
       if (collectionContext?.id) addToast?.(`Added to ${collectionContext.name}`, 'success')
       else openPaper?.(response.data)
     } catch (err) {
@@ -520,7 +352,7 @@ export default function Home({
         paperTitle: response.data?.title,
       })
       window.electron?.showNotification?.('ReadXiv', response.data?.alreadyExists ? 'Paper already in library' : 'Paper added')
-      setInput('')
+      clearBar()
       if (response.data?.readerSupported === false) {
         addToast?.('OpenReview papers are not supported in Reader yet. Find it in Library and press B to open it in your browser.', 'info')
         return
@@ -596,7 +428,7 @@ export default function Home({
       summary,
       failures ? 'info' : 'success'
     )
-    setInput('')
+    clearBar()
     setLoading(false)
   }
 
@@ -643,79 +475,6 @@ export default function Home({
     addToast?.(summary, failures ? 'info' : 'success')
     setLoading(false)
     if (fileInputRef.current) fileInputRef.current.value = ''
-  }
-
-  const handleSubmit = async (e) => {
-    e.preventDefault()
-    if (!input.trim()) return
-
-    const trimmedSubmit = input.trim()
-    const normalizedCmd = trimmedSubmit.toLowerCase()
-
-    if (trimmedSubmit === '/upload' || trimmedSubmit.startsWith('/upload ')) {
-      fileInputRef.current?.click()
-      setInput('')
-      setCurrentMode('normal')
-      return
-    }
-
-    if (normalizedCmd === '/howto') {
-      setShowHowtoModal(true)
-      setInput('')
-      setCurrentMode('normal')
-      return
-    }
-
-    if (normalizedCmd === '/bindings' || normalizedCmd === '/help') {
-      setPage('help')
-      setInput('')
-      setCurrentMode('normal')
-      return
-    }
-
-    if (currentMode === 'search') {
-      handleSearchLaunch(searchQuery)
-      return
-    }
-
-    if (currentMode === 'add') {
-      if (!addQuery.trim()) return
-      const imports = splitImportInputs(addQuery)
-      if (imports.length > 1) {
-        await handleBulkUrlImport(imports)
-      } else if (isArxivInput(addQuery)) {
-        await handleArxivAdd(addQuery)
-      } else if (isHttpsUrl(addQuery)) {
-        await handleExternalPdfImport(addQuery)
-      } else {
-        setError('Enter an arXiv ID or URL, or an HTTPS PDF link.')
-      }
-      setAddQuery('')
-      setCurrentMode('normal')
-      return
-    }
-
-    if (currentMode === 'preview') {
-      return
-    }
-
-    const imports = splitImportInputs(input)
-    if (imports.length > 1 && imports.every((item) => isArxivInput(item) || isHttpsUrl(item))) {
-      await handleBulkUrlImport(imports)
-      return
-    }
-
-    if (isArxivInput(input)) {
-      await handleArxivAdd(input)
-      return
-    }
-
-    if (isHttpsUrl(input)) {
-      await handleExternalPdfImport(input)
-      return
-    }
-
-    handleSearchLaunch(input)
   }
 
   const handlePdfUpload = async (event) => {
@@ -770,245 +529,445 @@ export default function Home({
     }
   }
 
-  const inputValue =
-    currentMode === 'search' ? searchQuery :
-    currentMode === 'add' ? addQuery :
-    currentMode === 'preview' ? previewQuery :
-    input
+  const runBackup = useCallback(async () => {
+    setLoading(true)
+    try {
+      await axios.post('/api/backup')
+      addToast?.('Backup saved to ~/.papyrus/backups/', 'success')
+    } catch (err) {
+      addToast?.(err.response?.data?.error || 'Backup failed', 'error')
+    } finally {
+      setLoading(false)
+    }
+  }, [addToast])
 
-  const modeTag =
-    currentMode === 'search' ? '/library' :
-    currentMode === 'add' ? '/add' :
-    currentMode === 'preview' ? '/preview' :
-    null
+  // One key per destination. These replace the old slash commands.
+  // Keyed commands come from lib/keymap.js; Backup and Settings are rare, so they're only typed in Find.
+  const commands = useMemo(() => [
+    { binding: ['global', 'library'], label: 'Library', run: () => onSearchQuery?.('') },
+    { binding: ['home', 'add'], label: 'Add', run: () => enterMode('add') },
+    { binding: ['home', 'upload'], label: 'Upload', run: () => fileInputRef.current?.click() },
+    { binding: ['home', 'collections'], label: 'Collections', run: () => setPage('collections') },
+    { binding: ['home', 'help'], label: 'Help', run: () => setPage('help') },
+    { label: 'Backup', run: runBackup },
+    { label: 'Settings', run: () => setPage('settings') },
+  ].map((command) => ({ ...command, key: command.binding ? keyLabel(...command.binding).toUpperCase() : null })), [enterMode, onSearchQuery, runBackup, setPage])
 
-  const inputPlaceholder =
-    currentMode === 'search' ? 'Search your library...' :
-    currentMode === 'add' ? 'arXiv URL, ID, or PDF link...' :
-    currentMode === 'preview' ? 'arXiv URL or ID...' :
-    'Type / for commands...'
+  const runCommand = useCallback((command) => {
+    captureAction('home_key_command', { route: 'home', command: command.label.toLowerCase() })
+    setFlashKey({ key: command.key, at: Date.now() })
+    command.run()
+  }, [])
 
-  const inputOnChange = (e) => {
-    const v = e.target.value
-    if (currentMode === 'search') setSearchQuery(v)
-    else if (currentMode === 'add') setAddQuery(v)
-    else if (currentMode === 'preview') setPreviewQuery(v)
-    else setInput(v)
+  const findRows = useMemo(() => {
+    const q = query.trim()
+    if (mode !== 'find' || !q) return []
+    const rows = []
+    if (isArxivInput(q) || isHttpsUrl(q)) {
+      rows.push({ kind: 'add', label: `Add ${getArxivId(q) ? `arXiv ${getArxivId(q)}` : 'this PDF link'}`, detail: 'fetch it into the library' })
+      return rows
+    }
+    const completionRows = querySuggestions.map((suggestion) => ({
+      kind: 'complete',
+      suggestion,
+      label: suggestion.label,
+      detail: suggestion.detail,
+    }))
+    if (isFilterQuery) {
+      rows.push(...completionRows)
+      findLibraryQueryProblems(q, collectionList).forEach((problem) => rows.push({ kind: 'problem', ...problem }))
+      rows.push({ kind: 'library', label: `Filter the library: ${q}`, detail: 'open Library with these filters' })
+      return rows
+    }
+    if (q.length > 1) {
+      commands
+        .filter((command) => command.label.toLowerCase().startsWith(q.toLowerCase()))
+        .forEach((command) => rows.push({ kind: 'command', command, label: command.label, detail: 'command' }))
+    }
+    liveResults.forEach((paper) => rows.push({
+      kind: 'paper',
+      paper,
+      label: paper.title || paper.id,
+      detail: [paper.year, paper.authors].filter(Boolean).join(' · ') || paper.id,
+    }))
+    // Filter-name completions ("st" → status:) sit below real results so Enter still searches.
+    rows.push(...completionRows)
+    rows.push({ kind: 'library', label: `Search the library for “${q}”`, detail: 'open Library with this query' })
+    return rows
+  }, [collectionList, commands, isFilterQuery, liveResults, mode, query, querySuggestions])
+
+  useEffect(() => { setResultIndex(0) }, [query, mode])
+
+  // Fit the results list to the space left below the bar, and keep the highlighted row in view.
+  useLayoutEffect(() => {
+    const list = resultsRef.current
+    if (!list) return undefined
+    const fit = () => {
+      list.style.maxHeight = `${Math.max(160, window.innerHeight - list.getBoundingClientRect().top - 24)}px`
+    }
+    fit()
+    window.addEventListener('resize', fit)
+    return () => window.removeEventListener('resize', fit)
+  }, [findRows.length, scene])
+
+  useEffect(() => {
+    resultsRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
+  }, [resultIndex, findRows])
+
+  const parsedAdd = useMemo(() => (mode === 'add' ? parseAddInput(addText) : []), [addText, mode])
+  const addable = parsedAdd.filter((item) => item.kind === 'arxiv' || item.kind === 'link')
+
+  const submitAdd = async () => {
+    const inputs = addable.map((item) => item.token)
+    if (!inputs.length) {
+      setError(addText.trim() ? 'Nothing to add. Paste arXiv IDs, arXiv links, or HTTPS PDF links.' : null)
+      return
+    }
+    clearBar()
+    areaRef.current?.blur()
+    if (inputs.length > 1) await handleBulkUrlImport(inputs)
+    else if (isArxivInput(inputs[0])) await handleArxivAdd(inputs[0])
+    else await handleExternalPdfImport(inputs[0])
   }
 
+  const actOnRow = async (row) => {
+    if (!row) return
+    const q = query.trim()
+    if (row.kind === 'complete') {
+      setQuery(row.suggestion.query)
+      inputRef.current?.focus()
+    } else if (row.kind === 'problem') {
+      inputRef.current?.focus()
+    } else if (row.kind === 'paper') {
+      clearBar()
+      openPaper?.(row.paper)
+    } else if (row.kind === 'command') {
+      clearBar()
+      inputRef.current?.blur()
+      runCommand(row.command)
+    } else if (row.kind === 'library') {
+      handleSearchLaunch(q)
+    } else if (row.kind === 'add') {
+      clearBar()
+      inputRef.current?.blur()
+      if (isArxivInput(q)) await handleArxivAdd(q)
+      else await handleExternalPdfImport(q)
+    }
+  }
+
+  const onFindKeyDown = (event) => {
+    if (event.key === 'ArrowDown' || (event.ctrlKey && event.key === 'j')) {
+      event.preventDefault()
+      setResultIndex((index) => Math.min(index + 1, Math.max(0, findRows.length - 1)))
+    } else if (event.key === 'ArrowUp' || (event.ctrlKey && event.key === 'k')) {
+      event.preventDefault()
+      setResultIndex((index) => Math.max(index - 1, 0))
+    } else if (event.key === 'Enter') {
+      event.preventDefault()
+      actOnRow(findRows[resultIndex])
+    } else if (isKey(event, 'home', 'complete') && querySuggestions.length) {
+      event.preventDefault()
+      const highlighted = findRows[resultIndex]
+      setQuery((highlighted?.kind === 'complete' ? highlighted.suggestion : querySuggestions[0]).query)
+    } else if (isKey(event, 'home', 'complete')) {
+      event.preventDefault()
+      setAddText(query)
+      setQuery('')
+      enterMode('add')
+    } else if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      if (query) setQuery('')
+      else inputRef.current?.blur()
+    }
+  }
+
+  const onAddKeyDown = (event) => {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault()
+      submitAdd()
+    } else if (event.key === 'Tab' && !event.shiftKey) {
+      event.preventDefault()
+      setQuery(splitImportInputs(addText)[0] || '')
+      setAddText('')
+      enterMode('find')
+    } else if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      if (addText) setAddText('')
+      else {
+        setMode('find')
+        areaRef.current?.blur()
+      }
+    }
+  }
+
+  const onBarBlur = () => {
+    requestAnimationFrame(() => {
+      if (dockRef.current?.contains(document.activeElement)) return
+      setIsFocused(false)
+      if (mode === 'add' && !addText.trim()) setMode('find')
+    })
+  }
+
+  const barFilled = mode === 'find' ? Boolean(query.trim()) : Boolean(addText.trim())
+  const barActive = isFocused || barFilled
+
+  /* ---------- scenes: greeting, then the desk; the bar docks as you leave the greeting ---------- */
+
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current
+    const shell = shellRef.current
+    if (!scroller || !shell) return undefined
+    let docked = null
+    let glideTimer
+    const sync = () => {
+      const next = scroller.scrollTop > scroller.clientHeight * 0.3
+      if (docked !== null && next !== docked) {
+        shell.classList.add('is-gliding')
+        clearTimeout(glideTimer)
+        glideTimer = setTimeout(() => shell.classList.remove('is-gliding'), 560)
+      }
+      docked = next
+      shell.classList.toggle('is-docked', docked)
+      setScene(Math.round(scroller.scrollTop / Math.max(1, scroller.clientHeight)))
+      const slotTop = (slotRef.current?.getBoundingClientRect().top || 0) - shell.getBoundingClientRect().top
+      if (dockRef.current) dockRef.current.style.top = `${docked ? 16 : slotTop}px`
+    }
+    const observer = new ResizeObserver(sync)
+    observer.observe(shell)
+    scroller.addEventListener('scroll', sync, { passive: true })
+    document.fonts?.ready.then(sync)
+    sync()
+    return () => {
+      observer.disconnect()
+      scroller.removeEventListener('scroll', sync)
+      clearTimeout(glideTimer)
+    }
+  }, [])
+
+  const goScene = useCallback((index) => {
+    const scroller = scrollRef.current
+    if (!scroller) return
+    scroller.scrollTo({ top: Math.max(0, Math.min(index, 2)) * scroller.clientHeight, behavior: 'smooth' })
+  }, [])
+  const currentScene = () => {
+    const scroller = scrollRef.current
+    return scroller ? Math.round(scroller.scrollTop / Math.max(1, scroller.clientHeight)) : 0
+  }
+  const onDesk = () => currentScene() === 1
+
+  const toggleKeys = useCallback(() => {
+    setShowKeys((shown) => {
+      try { localStorage.setItem('readxiv-home-show-keys', shown ? '0' : '1') } catch {}
+      return !shown
+    })
+  }, [])
+
+  /* ---------- keys ---------- */
+
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      // Ctrl+/ shows or hides every key hint on Home, even while typing.
+      if (isKey(event, 'home', 'hints')) {
+        event.preventDefault()
+        toggleKeys()
+        return
+      }
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || isTypingTarget()) return
+      const actions = [
+        ['home', 'find', () => enterMode('find')],
+        ['home', 'resume', () => continuePaper && openPaper?.(continuePaper)],
+        ['home', 'wheelNext', () => { if (!onDesk()) goScene(1); stepWheel(1) }],
+        ['home', 'wheelPrev', () => { if (!onDesk()) goScene(1); stepWheel(-1) }],
+        ['home', 'sceneNext', () => goScene(currentScene() + 1)],
+        ['home', 'scenePrev', () => goScene(currentScene() - 1)],
+        ['global', 'back', () => goScene(0)],
+      ]
+      if (isKey(event, 'home', 'open')) {
+        if (onDesk() && wheelPapers[wheelIndex]) {
+          event.preventDefault()
+          openPaper?.(wheelPapers[wheelIndex])
+        }
+        return
+      }
+      const action = actions.find(([section, id]) => isKey(event, section, id))
+      if (action) {
+        event.preventDefault()
+        action[2]()
+        return
+      }
+      const command = commands.find((item) => item.binding && isKey(event, ...item.binding))
+      if (command) {
+        event.preventDefault()
+        runCommand(command)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [commands, continuePaper, enterMode, goScene, openPaper, runCommand, stepWheel, toggleKeys, wheelIndex, wheelPapers])
+
+  // Arriving on Home focuses the bar: in Add mode when asked for (then the request is used up), else Find.
+  useEffect(() => {
+    if (!focusNonce) return
+    if (startInAdd) {
+      enterMode('add')
+      onStartInAddConsumed?.()
+    } else {
+      enterMode('find')
+    }
+  }, [focusNonce, enterMode])
+
+  useEffect(() => {
+    if (!initialArxivInput) return
+    if (handledInitialArxivInputRef.current === initialArxivInput) return
+    handledInitialArxivInputRef.current = initialArxivInput
+    handleArxivAdd(initialArxivInput).finally(() => {
+      onInitialArxivInputConsumed?.()
+    })
+  }, [initialArxivInput])
+
   return (
-    <div className="home-container relative flex h-[100dvh] flex-col overflow-hidden bg-background p-8 [box-sizing:border-box]">
+    <div ref={shellRef} className={`home-shell ${barFilled ? 'is-searching' : ''} ${showKeys ? 'show-keys' : ''}`}>
       <div className="home-gradient-layer" />
       <div className="home-grain" />
-      {deskView === 'stats' ? (
-        <div className="flex-1" aria-hidden="true" />
-      ) : (
-        <div
-          className={`greeting home-greeting-animated relative z-[2] flex flex-1 items-center justify-center transition-[opacity,transform] duration-[600ms] ease-[cubic-bezier(0.16,1,0.3,1)] ${isFocused ? 'fade' : ''}`}
-          style={{
-            opacity: isFocused ? 0 : 1,
-            transform: isFocused ? 'scale(0.95)' : 'scale(1)',
-            pointerEvents: isFocused ? 'none' : 'auto',
-          }}
-        >
-          <h1 className="home-greeting-title m-0 w-[min(24ch,100%)] text-center font-ui font-normal text-text">
-            {greeting}
-          </h1>
-        </div>
-      )}
 
-      <EditorialLanding
-        summary={homeSummary}
-        fallbackContinue={continuePaper}
-        recentPapers={importantPapers}
-        openPaper={openPaper}
-        dimmed={isFocused}
-        view={deskView}
-        onViewChange={setDeskView}
-        selectedPaperId={memoryItems[memorySelectedIndex]?.id}
-        onPaperHover={(paperId) => {
-          const index = memoryItems.findIndex((paper) => paper.id === paperId)
-          if (index >= 0) setMemorySelectedIndex(index)
-        }}
-      />
+      <div ref={scrollRef} className="home-scroll">
+        <section className="home-scene home-scene-greeting" aria-label="Home">
+          <div className="home-greeting">
+            <p className="home-dateline">{dateline}</p>
+            <h1 className="home-greeting-title">{greeting}</h1>
+            <div ref={slotRef} className="home-bar-slot" aria-hidden="true" />
+          </div>
+          <button type="button" className="home-cue home-hint" onClick={() => goScene(1)} tabIndex={-1}>
+            <kbd>↓</kbd> your desk
+          </button>
+        </section>
 
-      {isFocused && <div className="home-command-backdrop" aria-hidden="true" />}
+        <section className="home-scene home-scene-desk" aria-label="Desk">
+          <HomeDesk
+            continuePaper={continuePaper}
+            importantPapers={wheelPapers}
+            selectedIndex={wheelIndex}
+            onSelect={selectWheel}
+            openPaper={openPaper}
+          />
+        </section>
 
-      <div className="flex-[0.12]" aria-hidden="true" />
+        <section className="home-scene home-scene-numbers" aria-label="Numbers">
+          <HomeNumbers summary={homeSummary} />
+        </section>
+      </div>
 
-      <div
-        className={`command-area home-bar-animated relative z-[4] h-14 w-[min(720px,100%)] self-center transition-[transform,margin-bottom] duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] ${isFocused ? 'focused' : ''}`}
-        style={{
-          transform: isFocused ? 'translateY(-6px)' : 'translateY(0)',
-          marginBottom: isFocused ? '0.75rem' : '2rem'
-        }}
-      >
+      <nav className="home-rail" aria-label="Sections">
+        {['Find', 'Desk', 'Numbers'].map((name, index) => (
+          <span key={name} aria-current={scene === index} title={name} />
+        ))}
+      </nav>
+
+      <div ref={dockRef} className="home-dock" data-active={barActive} data-mode={mode}>
         {collectionContext && (
-          <div className="mb-3 flex items-center justify-between rounded-md border bg-[color-mix(in_srgb,var(--surface-1)_90%,transparent)] px-3 py-2 text-small" style={{ borderColor: collectionContext.color || 'var(--secondary)' }}>
+          <div className="home-dock-context" style={{ borderColor: collectionContext.color || 'var(--secondary)' }}>
             <span>Adding papers to <strong>{collectionContext.name}</strong></span>
             <Button variant="ghost" size="link" onClick={onClearCollectionContext}>Clear</Button>
           </div>
         )}
-        {liveQuery && (
-          <div className="home-editorial-search-results" role="listbox" aria-label="Library results">
-            <span className="home-memory-label">Library results</span>
-            {liveResults.length > 0 ? liveResults.map((paper, index) => (
-              <button
-                key={paper.id}
-                type="button"
-                role="option"
-                aria-selected={liveSelectedIndex === index}
-                className={liveSelectedIndex === index ? 'is-selected' : ''}
-                onMouseDown={(event) => event.preventDefault()}
-                onMouseEnter={() => setLiveSelectedIndex(index)}
-                onClick={() => openPaper?.(paper)}
-              >
-                <span>{paper.title || paper.id}</span>
-                <small>{[paper.year, paper.authors].filter(Boolean).join(' · ') || paper.id}</small>
-              </button>
-            )) : <span className="home-editorial-no-results">No matching papers</span>}
-          </div>
-        )}
-        <form onSubmit={handleSubmit} className="relative h-full">
-          <div className="flex h-full items-center gap-3 rounded-lg border border-divider bg-[color-mix(in_srgb,var(--surface-1)_80%,transparent)] px-5 backdrop-blur-xl" style={{
-            transform: isFocused ? 'translateY(-1px)' : 'translateY(0)',
-            boxShadow: isFocused
-              ? '0 0 0 1px color-mix(in srgb, var(--secondary) 72%, transparent), 0 22px 54px rgba(0, 0, 0, 0.24)'
-              : '0 14px 36px rgba(0, 0, 0, 0.14)',
-            transition: 'transform 0.45s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.45s cubic-bezier(0.16, 1, 0.3, 1), background 0.45s cubic-bezier(0.16, 1, 0.3, 1)'
-          }}>
-            {modeTag && (
-              <span className="rounded bg-accent px-2 py-1 font-code text-very-small font-semibold tracking-[0.02em] text-on-accent">
-                {modeTag}
-              </span>
-            )}
+        <div className="home-bar">
+          <span className="home-bar-mode">{mode === 'find' ? 'Find' : 'Add'}</span>
+          {mode === 'find' ? (
             <input
               ref={inputRef}
-              className="readxiv-focus-delegated min-w-0 flex-1 border-0 bg-transparent p-0 font-code text-medium text-text"
+              className="home-bar-input readxiv-focus-delegated"
               type="text"
-              value={inputValue}
-              onChange={inputOnChange}
-              onFocus={() => setIsFocused(true)}
-              onBlur={() => {
-                if (input === '' && currentMode === 'normal') {
-                  setIsFocused(false)
-                }
-              }}
-              onKeyDown={(e) => {
-                if (liveQuery && liveResults.length > 0) {
-                  if (e.key === 'ArrowDown') {
-                    e.preventDefault()
-                    setLiveSelectedIndex((index) => Math.min(index + 1, liveResults.length - 1))
-                    return
-                  }
-                  if (e.key === 'ArrowUp') {
-                    e.preventDefault()
-                    setLiveSelectedIndex((index) => Math.max(index - 1, 0))
-                    return
-                  }
-                  if (e.key === 'Enter') {
-                    e.preventDefault()
-                    openPaper?.(liveResults[liveSelectedIndex])
-                    return
-                  }
-                }
-                if (currentMode === 'normal' && showSlashMenu && filteredSlashCommands.length > 0) {
-                  if (e.key === 'ArrowDown') {
-                    e.preventDefault()
-                    setSlashSelectedIndex((i) => Math.min(i + 1, filteredSlashCommands.length - 1))
-                    return
-                  }
-                  if (e.key === 'ArrowUp') {
-                    e.preventDefault()
-                    setSlashSelectedIndex((i) => Math.max(i - 1, 0))
-                    return
-                  }
-                  if (e.key === 'Enter') {
-                    e.preventDefault()
-                    const cmd = filteredSlashCommands[slashSelectedIndex]
-                    if (cmd) applySlashCommand(cmd)
-                    return
-                  }
-                }
-                if (e.key === 'Escape') {
-                  e.preventDefault()
-                  setInput('')
-                  setSearchQuery('')
-                  setAddQuery('')
-                  setPreviewQuery('')
-                  setCurrentMode('normal')
-                  setPreviewData(null)
-                  inputRef.current?.blur()
-                } else if (e.key === 'Backspace' && (inputValue === '' || (currentMode === 'normal' && input === '/'))) {
-                  e.preventDefault()
-                  setInput('')
-                  setSearchQuery('')
-                  setAddQuery('')
-                  setPreviewQuery('')
-                  setCurrentMode('normal')
-                  setPreviewData(null)
-                }
-              }}
-              placeholder={inputPlaceholder}
+              value={query}
+              placeholder="Search your library"
+              aria-label="Search your library"
+              autoComplete="off"
+              spellCheck={false}
               disabled={loading}
+              onChange={(event) => setQuery(event.target.value)}
+              onFocus={() => setIsFocused(true)}
+              onBlur={onBarBlur}
+              onKeyDown={onFindKeyDown}
             />
-          </div>
-        </form>
+          ) : (
+            <textarea
+              ref={areaRef}
+              className="home-bar-area readxiv-focus-delegated"
+              rows={1}
+              value={addText}
+              placeholder="Paste arXiv IDs, arXiv links, or PDF links. As many as you like."
+              aria-label="Paste paper links to add"
+              spellCheck={false}
+              disabled={loading}
+              onChange={(event) => setAddText(event.target.value)}
+              onFocus={() => setIsFocused(true)}
+              onBlur={onBarBlur}
+              onKeyDown={onAddKeyDown}
+            />
+          )}
+          {barActive && (
+            <span className="home-bar-hint home-hint">
+              {mode === 'find' ? <><kbd>Tab</kbd> {querySuggestions.length ? 'complete' : 'add'}</> : <><kbd>⏎</kbd> add all <kbd>Tab</kbd> find</>}
+            </span>
+          )}
+        </div>
 
-        {showSlashMenu && (
-          <div
-            ref={slashMenuRef}
-            className="commands-panel slash-command-menu absolute bottom-full left-0 z-30 mb-2 max-h-[min(280px,45vh)] w-full max-w-[280px] overflow-y-auto rounded-lg border border-divider bg-[color-mix(in_srgb,var(--surface-1)_96%,transparent)] p-1 shadow-elevation-2 backdrop-blur-xl"
-            role="listbox"
-            aria-label="Commands"
-          >
-            {filteredSlashCommands.length === 0 ? (
-              <div className="px-3 py-2.5 text-small text-muted">No matching commands</div>
-            ) : (
-              filteredSlashCommands.map((cmd, i) => (
-                <button
-                  key={cmd.id}
-                  type="button"
-                  data-slash-index={i}
-                  role="option"
-                  aria-selected={i === slashSelectedIndex}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => applySlashCommand(cmd)}
-                  onMouseEnter={() => setSlashSelectedIndex(i)}
-                  className="w-full rounded px-2.5 py-1.5 text-left transition-colors animate-stagger-fade"
-                  style={{
-                    animationDelay: `${Math.min(i, 7) * 30}ms`,
-                    ...(i === slashSelectedIndex
-                      ? { background: 'var(--surface-2)', color: 'var(--foreground)', boxShadow: 'inset 2px 0 0 var(--accent)' }
-                      : {}),
-                  }}
-                >
-                  <div className="text-small font-medium leading-tight">{cmd.label}</div>
-                </button>
-              ))
-            )}
+        {mode === 'find' && findRows.length > 0 && (
+          <div ref={resultsRef} className="home-bar-out" role="listbox" aria-label="Results">
+            {findRows.map((row, index) => (
+              <button
+                key={`${row.kind}-${row.paper?.id || row.label}`}
+                type="button"
+                role="option"
+                aria-selected={index === resultIndex}
+                className="home-row"
+                data-kind={row.kind}
+                tabIndex={-1}
+                onMouseDown={(event) => event.preventDefault()}
+                onMouseEnter={() => setResultIndex(index)}
+                onClick={() => actOnRow(row)}
+              >
+                <span className="home-row-glyph">
+                  {row.kind === 'command' ? (row.command.key ? <kbd>{row.command.key}</kbd> : '›') : row.kind === 'add' ? '+' : row.kind === 'library' ? '⌕' : row.kind === 'complete' ? '→' : row.kind === 'problem' ? '!' : '↗'}
+                </span>
+                <span className="home-row-copy">
+                  <strong>{row.label}</strong>
+                  <small>{row.detail}</small>
+                </span>
+                <span className="home-row-act">{row.kind === 'complete' ? 'Tab' : row.kind === 'problem' ? '' : '⏎'}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {mode === 'add' && parsedAdd.length > 0 && (
+          <div className="home-bar-out" aria-live="polite">
+            <div className="home-queue-head">
+              <span><b>{addable.length}</b> ready{parsedAdd.length > addable.length ? ` · ${parsedAdd.length - addable.length} skipped` : ''}</span>
+              <span className="home-hint"><kbd>⏎</kbd> add all</span>
+            </div>
+            <ol className="home-queue">
+              {parsedAdd.map((item, index) => (
+                <li key={`${item.token}-${index}`} data-kind={item.kind}>
+                  <span className="home-queue-token">{item.id || item.token}</span>
+                  <span className="home-queue-kind">
+                    {item.kind === 'arxiv' ? 'arXiv' : item.kind === 'link' ? 'PDF link' : item.kind === 'repeat' ? 'duplicate' : 'not a paper link'}
+                  </span>
+                </li>
+              ))}
+            </ol>
           </div>
         )}
       </div>
 
-      {currentMode === 'preview' && previewData && isFocused && (
-        <div
-          className="preview-modal fixed left-1/2 top-1/2 z-20 max-h-[75vh] w-3/4 max-w-[720px] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl border border-divider bg-[color-mix(in_srgb,var(--surface-1)_78%,transparent)] px-12 py-11 shadow-elevation-3 backdrop-blur-xl"
-          style={{
-            animation: 'slideUp 0.5s cubic-bezier(0.16, 1, 0.3, 1)',
-          }}
-        >
-          <div className="mb-6 border-b-2 border-divider pb-5 font-ui text-extra-large font-semibold tracking-[-0.02em] text-text">
-            <LatexText text={previewData.title} />
-          </div>
-          <div className="preview-abstract font-ui text-medium leading-[1.8] text-text opacity-90">
-            <LatexText
-              text={previewData.abstract || 'No abstract available.'}
-              style={{ fontFamily: 'inherit', fontSize: 'inherit', lineHeight: 'inherit' }}
-            />
-          </div>
-        </div>
-      )}
+      <p className="home-keys home-hint" aria-label="Keyboard commands">
+        {commands.filter((command) => command.key).map((command) => (
+          <span key={flashKey?.key === command.key ? `${command.key}-${flashKey.at}` : command.key} className={flashKey?.key === command.key ? 'is-hit' : ''}>
+            <kbd>{command.key}</kbd>{command.label}
+          </span>
+        ))}
+      </p>
 
       <input
         ref={fileInputRef}
@@ -1048,29 +1007,6 @@ export default function Home({
         </section>
       )}
 
-      {error && (
-        <div className="fixed left-1/2 top-8 z-[1000] -translate-x-1/2 rounded-lg border border-[color-mix(in_srgb,var(--danger)_20%,transparent)] bg-[color-mix(in_srgb,var(--danger)_10%,transparent)] px-6 py-3 text-small text-danger">
-          {error}
-        </div>
-      )}
-
-      <Modal open={showHowtoModal} onClose={() => setShowHowtoModal(false)} className="max-h-[80vh] max-w-[680px] overflow-y-auto backdrop-blur-xl" aria-labelledby="supported-inputs-title">
-          <ModalHeader>
-            <h2 id="supported-inputs-title" className="m-0 text-very-large font-semibold">Supported inputs</h2>
-          </ModalHeader>
-          <ModalContent className="grid gap-3 text-medium leading-relaxed">
-              <div><code>/library [query]</code> - open the Library</div>
-              <div><code>/search [query]</code> - alias for Library</div>
-              <div><code>/add [IDs or links]</code> - paste one or more arXiv IDs, URLs, or PDF links</div>
-              <div><code>/upload</code> - upload a local PDF</div>
-              <div><code>/help</code> - open keyboard shortcuts</div>
-              <div><code>plain text</code> - search your library</div>
-              <div><code>arXiv URL, ID, or HTTPS PDF link</code> - add directly from the command bar</div>
-          </ModalContent>
-          <ModalFooter>
-            <Button onClick={() => setShowHowtoModal(false)}>Close</Button>
-          </ModalFooter>
-      </Modal>
     </div>
   )
 }

@@ -7,28 +7,17 @@ import TodoistTaskModal, { paperHasTodoistTask } from '../components/TodoistTask
 import CollectionAssignModal from '../components/CollectionAssignModal'
 import { Button } from '../components/ui/button'
 import { Input } from '../components/ui/input'
-import { Modal, ModalContent, ModalFooter, ModalHeader } from '../components/ui/modal'
+import { DialogHeader, Modal, ModalContent, ModalFooter } from '../components/ui/modal'
 import { Textarea } from '../components/ui/textarea'
 import { captureAction, captureAppError, captureTiming, elapsedSince, startTimer } from '../lib/instrumentation'
+import { findLibraryQueryProblems, nextStatus, suggestLibraryQuery, useCollectionList } from '../lib/libraryQuery'
+import { displayKey, isKey, isTypingTarget, keyLabel } from '../lib/keymap'
+import { IS_IPAD } from '../lib/device'
 
-function getStatusColor(status) {
-  switch (status) {
-    case 'done':
-      return 'border-red-500/50 text-red-400 bg-red-500/10'
-    case 'reading':
-      return 'border-green-500/50 text-green-400 bg-green-500/10'
-    case 'writing':
-      return 'border-violet-500/50 text-violet-300 bg-violet-500/10'
-    default:
-      return 'border-white/40 text-white bg-white/10'
-  }
-}
-
-function cycleStatus(status) {
-  if (status === 'queued') return 'reading'
-  if (status === 'reading') return 'writing'
-  if (status === 'writing') return 'done'
-  return 'queued'
+/** Key hint for the actions rail, read from the keymap so it always matches the handler. */
+const keyHint = (section, id) => {
+  const key = displayKey(keyLabel(section, id))
+  return key.length === 1 ? key.toUpperCase() : key
 }
 
 // Review: this is a rule of thumb, if a function is not being used more than 3-4 times commonly across the file or many files I wouldn't be putting in a utility function 
@@ -61,9 +50,12 @@ function formatDateAdded(value) {
 // Question: what is default? 
 export default function SearchWorkbench({
   initialQuery = '',
+  queryLaunchId,
   focusNonce,
   focusOnMount = true,
   setPage,
+  onBack,
+  onAddPapers,
   openPaper,
   addToast,
   workspaceState,
@@ -81,6 +73,23 @@ export default function SearchWorkbench({
   const [pageSize] = useState(10)
   const [totalPages, setTotalPages] = useState(1)
   const [actionsOpen, setActionsOpen] = useState(false)
+  // iPad: double-tap a paper row to toggle the right-hand toolbar (the keyboard
+  // keyboard toggle has no touch equivalent). Safari doesn't fire dblclick
+  // reliably on touch, so we time two taps on the same row ourselves.
+  const lastRowTapRef = useRef({ index: -1, at: 0 })
+  const handleRowTap = (idx) => {
+    setSelectedIndex(idx)
+    setFocusPanel('stack')
+    if (!IS_IPAD) return
+    const now = Date.now()
+    const last = lastRowTapRef.current
+    if (last.index === idx && now - last.at < 350) {
+      lastRowTapRef.current = { index: -1, at: 0 }
+      setActionsOpen((open) => !open)
+      return
+    }
+    lastRowTapRef.current = { index: idx, at: now }
+  }
   const [focusPanel, setFocusPanel] = useState('stack')
   const [todoistModalPaper, setTodoistModalPaper] = useState(null)
   const [todoistEntry, setTodoistEntry] = useState(null)
@@ -92,12 +101,51 @@ export default function SearchWorkbench({
   const [metadataSaving, setMetadataSaving] = useState(false)
   const [publication, setPublication] = useState(null)
   const [publicationLoading, setPublicationLoading] = useState(false)
-  const [collections, setCollections] = useState([])
+  // Collections the selected paper belongs to, shown in the Details list of the actions rail.
   const [paperCollections, setPaperCollections] = useState([])
-  const [collectionPickerOpen, setCollectionPickerOpen] = useState(false)
-  const [newCollectionName, setNewCollectionName] = useState('')
   const [collectionModalPaper, setCollectionModalPaper] = useState(null)
   const inputRef = useRef(null)
+  const collectionList = useCollectionList()
+  const [searchFocused, setSearchFocused] = useState(false)
+  const [queryMenuIndex, setQueryMenuIndex] = useState(0)
+  const [queryMenuDismissed, setQueryMenuDismissed] = useState(false)
+  const queryMenuRows = useMemo(() => [
+    ...suggestLibraryQuery(query, collectionList).map((suggestion) => ({ kind: 'complete', suggestion, label: suggestion.label, detail: suggestion.detail })),
+    ...findLibraryQueryProblems(query, collectionList).map((problem) => ({ kind: 'problem', ...problem })),
+  ], [collectionList, query])
+  // activeElement covers programmatic focus in windows that don't fire focus events (e.g. unfocused windows).
+  const searchHasFocus = searchFocused || (typeof document !== 'undefined' && document.activeElement === inputRef.current)
+  const queryMenuOpen = searchHasFocus && !queryMenuDismissed && queryMenuRows.length > 0
+  useEffect(() => {
+    setQueryMenuIndex(0)
+    setQueryMenuDismissed(false)
+  }, [query])
+  const queryMenuRef = useRef(null)
+  useEffect(() => {
+    queryMenuRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
+  }, [queryMenuIndex, queryMenuOpen])
+  const acceptQueryMenuRow = (row) => {
+    if (row?.kind === 'complete') setQuery(row.suggestion.query)
+    inputRef.current?.focus()
+  }
+  // The search box drives its own completion menu; the page-level shortcuts ignore keys while it's focused.
+  const onSearchKeyDown = (event) => {
+    if (!queryMenuOpen) return
+    const completions = queryMenuRows.filter((row) => row.kind === 'complete')
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      const step = event.key === 'ArrowDown' ? 1 : -1
+      setQueryMenuIndex((index) => Math.max(0, Math.min(index + step, queryMenuRows.length - 1)))
+    } else if ((event.key === 'Tab' && !event.shiftKey) || event.key === 'Enter') {
+      if (!completions.length) return
+      event.preventDefault()
+      const highlighted = queryMenuRows[queryMenuIndex]
+      acceptQueryMenuRow(highlighted?.kind === 'complete' ? highlighted : completions[0])
+    } else if (event.key === 'Escape') {
+      event.preventDefault()
+      setQueryMenuDismissed(true)
+    }
+  }
   const listRef = useRef(null)
   const stackPaneRef = useRef(null)
   const dosPaneRef = useRef(null)
@@ -114,36 +162,21 @@ export default function SearchWorkbench({
   const shouldRestoreScrollRef = useRef(Number(workspaceState?.listScrollTop) > 0)
   const selectedPaper = results[selectedIndex] || null
 
-  const loadCollections = async () => {
-    const [{ data: all }, { data: assigned }] = await Promise.all([
-      axios.get('/api/collections'),
-      selectedPaper?.id ? axios.get(`/api/collections/paper/${encodeURIComponent(selectedPaper.id)}`) : Promise.resolve({ data: [] }),
-    ])
-    setCollections(Array.isArray(all) ? all : [])
-    setPaperCollections(Array.isArray(assigned) ? assigned : [])
+  // Load the selected paper's collections. Runs when the selection changes while the actions rail is
+  // open (that's where Details shows them) and after the collection dialog changes something.
+  // The list is cleared first so a previous paper's collections are never shown for this one.
+  const selectedPaperIdRef = useRef(null)
+  const loadPaperCollections = async (paperId = selectedPaper?.id) => {
+    if (!paperId) return
+    const { data } = await axios.get(`/api/collections/paper/${encodeURIComponent(paperId)}`)
+    if (selectedPaperIdRef.current === paperId) setPaperCollections(Array.isArray(data) ? data : [])
   }
-
-  const toggleCollection = async (collection) => {
-    if (!selectedPaper?.id) return
-    const assigned = paperCollections.some((item) => item.id === collection.id)
-    try {
-      await axios({ method: assigned ? 'delete' : 'put', url: `/api/collections/${collection.id}/papers/${encodeURIComponent(selectedPaper.id)}` })
-      await loadCollections()
-      addToast?.(assigned ? `Removed from ${collection.name}` : `Added to ${collection.name}`, 'success')
-    } catch { addToast?.('Could not update collection', 'error') }
-  }
-
-  const createAndAssignCollection = async () => {
-    const name = newCollectionName.trim()
-    if (!name || !selectedPaper?.id) return
-    try {
-      const { data } = await axios.post('/api/collections', { name })
-      setNewCollectionName('')
-      await axios.put(`/api/collections/${data.id}/papers/${encodeURIComponent(selectedPaper.id)}`)
-      await loadCollections()
-      addToast?.(`Added to ${data.name}`, 'success')
-    } catch (error) { addToast?.(error.response?.data?.error || 'Could not create collection', 'error') }
-  }
+  useEffect(() => {
+    selectedPaperIdRef.current = selectedPaper?.id || null
+    setPaperCollections([])
+    if (!selectedPaper?.id || !actionsOpen) return
+    loadPaperCollections(selectedPaper.id).catch(() => {})
+  }, [selectedPaper?.id, actionsOpen])
 
   useEffect(() => {
     if (!selectedPaper?.id || !actionsOpen) {
@@ -157,19 +190,6 @@ export default function SearchWorkbench({
       .finally(() => { if (!cancelled) setPublicationLoading(false) })
     return () => { cancelled = true }
   }, [selectedPaper?.id, actionsOpen])
-
-  useEffect(() => {
-    if (!collectionPickerOpen || !selectedPaper?.id) return undefined
-    let cancelled = false
-    Promise.all([axios.get('/api/collections'), axios.get(`/api/collections/paper/${encodeURIComponent(selectedPaper.id)}`)])
-      .then(([all, assigned]) => {
-        if (cancelled) return
-        setCollections(Array.isArray(all.data) ? all.data : [])
-        setPaperCollections(Array.isArray(assigned.data) ? assigned.data : [])
-      })
-      .catch(() => { if (!cancelled) addToast?.('Could not load collections', 'error') })
-    return () => { cancelled = true }
-  }, [collectionPickerOpen, selectedPaper?.id])
 
   const handlePublishNotes = async () => {
     if (!selectedPaper?.id || publicationLoading) return
@@ -262,12 +282,14 @@ export default function SearchWorkbench({
     }
   }
 
+  // Apply a query launched from Home only when a new launch arrives, so edits in the box stick.
+  const appliedLaunchIdRef = useRef(queryLaunchId)
   useEffect(() => {
-    if (!initialQuery && workspaceState?.query) return
-    if (initialQuery === workspaceState?.query) return
+    if (appliedLaunchIdRef.current === queryLaunchId) return
+    appliedLaunchIdRef.current = queryLaunchId
     setQuery(initialQuery)
     setCurrentPage(1)
-  }, [initialQuery, workspaceState?.query])
+  }, [initialQuery, queryLaunchId])
 
   useEffect(() => {
     if (!focusNonce || !focusOnMount) return undefined
@@ -484,17 +506,17 @@ export default function SearchWorkbench({
 
   const handleCycleStatus = async () => {
     if (!selectedPaper) return
-    const nextStatus = cycleStatus(selectedPaper.status || 'queued')
+    const newStatus = nextStatus(selectedPaper.status)
     try {
-      const { data } = await axios.patch(`/api/papers/${selectedPaper.id}`, { status: nextStatus })
+      const { data } = await axios.patch(`/api/papers/${selectedPaper.id}`, { status: newStatus })
       updateSelectedPaper(() => ({ ...selectedPaper, ...data }))
       captureAction('paper_status_change', {
         route: 'search',
         paperId: selectedPaper.id,
         fromStatus: selectedPaper.status || 'queued',
-        toStatus: nextStatus,
+        toStatus: newStatus,
       })
-      addToast?.(`Status: ${nextStatus}`, 'success')
+      addToast?.(`Status: ${newStatus}`, 'success')
     } catch (error) {
       captureAppError(error, { route: 'search', source: 'paper_status_change', paperId: selectedPaper.id })
       addToast?.('Could not update status', 'error')
@@ -673,13 +695,39 @@ export default function SearchWorkbench({
     }))
   }, [selectedPaper?.id])
 
-  useEffect(() => {
-    const isTextInputFocused = () => {
-      const el = document.activeElement
-      const tag = el?.tagName?.toLowerCase()
-      return tag === 'input' || tag === 'textarea' || el?.isContentEditable
-    }
+  // The actions rail (Tab). Built once so the rail and the keyboard (j/k + Enter while the rail has
+  // focus) always show and run the same list. Labels are sentence case, like the rest of the app.
+  const railActions = [
+    { name: selectedIsOpenReview ? 'Open in browser' : 'Open in Reader', sub:null, key:keyHint('library','open'), onClick: handleOpenSelected },
+    selectedNeedsMetadata ? {
+      name: selectedMetadataFetching ? 'Fetching metadata…' : 'Fetch metadata',
+      sub:null,
+      key:keyHint('library','metadata'),
+      onClick: () => handleFetchMetadata(selectedPaper),
+      disabled: selectedMetadataFetching,
+    } : null,
+    { name:'Copy link', sub:null, key:keyHint('paper','copyLink'), onClick: handleCopyLink },
+    { name:'Open in browser', sub:null, key:keyHint('library','browser'), onClick: handleOpenInBrowser },
+    { name:'Cycle status', sub:null, key:keyHint('paper','status'), onClick: handleCycleStatus },
+    { name:'Preview and publish notes', sub:null, key:keyHint('library','preview'), onClick: handlePreviewNotes, disabled: publicationLoading || !publication },
+    publication?.publishedUrl ? { name:'Open published notes', sub:null, key:keyHint('library','notes'), onClick: handleOpenPublishedNotes } : null,
+    publication?.published ? { name:'Unpublish notes', sub:null, key:null, danger:true, onClick: handleUnpublishNotes, disabled: publicationLoading } : null,
+    { name: Number(selectedPaper?.important) === 1 ? 'Remove important mark' : 'Mark as important', sub:null, key:keyHint('paper','important'), onClick: handleToggleImportant },
+    { name: paperHasTodoistTask(selectedPaper) ? 'Edit schedule' : 'Schedule', sub:null, key:keyHint('library','schedule'), onClick: () => selectedPaper && setTodoistModalPaper(selectedPaper) },
+    { name: Number(selectedPaper?.offline_pinned) === 1 ? 'Remove offline copy' : 'Keep available offline', sub:null, key:keyHint('library','offline'), onClick: handleOfflineToggle },
+    { name:'Assign to collection', sub:null, key:keyHint('paper','collection'), onClick: () => selectedPaper && setCollectionModalPaper(selectedPaper) },
+    { name:'Delete paper', sub:null, key:keyHint('library','delete'), danger: true, onClick: handleDeletePaper, disabled: deletingPaperId === selectedPaper?.id, busyLabel:'Deleting…' },
+  ].filter(Boolean)
 
+  // Which rail action j/k has highlighted. Starts at the top for each paper and each time the rail opens.
+  const [railIndex, setRailIndex] = useState(0)
+  useEffect(() => { setRailIndex(0) }, [selectedPaper?.id, actionsOpen])
+  useEffect(() => {
+    if (focusPanel !== 'actions') return
+    document.querySelector(`[data-rail-index="${railIndex}"]`)?.scrollIntoView({ block: 'nearest' })
+  }, [focusPanel, railIndex])
+
+  useEffect(() => {
     const moveSelection = (delta) => {
       if (results.length === 0) return
       setSelectedIndex((prev) => Math.max(0, Math.min(prev + delta, results.length - 1)))
@@ -693,167 +741,93 @@ export default function SearchWorkbench({
       if (next >= 0 && next < panels.length) setFocusPanel(panels[next])
     }
 
+    // j/k act on whichever panel has focus (h/l move it): results pick a paper, details scroll the
+    // abstract, actions move the highlight.
+    const moveInFocusedPanel = (delta) => {
+      if (focusPanel === 'dossier') {
+        dosBodyRef.current?.scrollBy({ top: delta * 120, behavior: 'auto' })
+      } else if (focusPanel === 'actions' && actionsOpen) {
+        setRailIndex((index) => Math.max(0, Math.min(index + delta, railActions.length - 1)))
+      } else {
+        moveSelection(delta)
+      }
+    }
+
+    // Keys come from lib/keymap.js (library + paper sections), which is also what Help shows.
     const onKeyDown = (event) => {
       if (event.defaultPrevented) return
-      const inputFocused = isTextInputFocused()
+      const inputFocused = isTypingTarget()
 
-      if (event.key === 'Escape') {
+      if (isKey(event, 'global', 'back')) {
+        event.preventDefault()
         if (inputFocused) {
-          event.preventDefault()
           inputRef.current?.blur()
           setFocusPanel('stack')
-          return
-        }
-        if (actionsOpen) {
-          event.preventDefault()
+        } else if (actionsOpen) {
           setActionsOpen(false)
           setFocusPanel('dossier')
-          return
-        }
-        if (!inputFocused) {
-          event.preventDefault()
-          setPage('home')
+        } else {
+          // Same Back as every other page: return to wherever Library was opened from.
+          onBack?.()
         }
         return
       }
-
       if (inputFocused) return
-      if (event.ctrlKey || event.metaKey || event.altKey) return
 
-      const key = event.key
-      const lower = key.toLowerCase()
-
-      if (key === 'Tab') {
-        event.preventDefault()
-        setActionsOpen((prev) => !prev)
-        setFocusPanel((prev) => {
-          if (!actionsOpen) return 'actions'
-          return prev === 'actions' ? 'dossier' : prev
-        })
-        return
-      }
-
-      if (lower === '/' || lower === 'i') {
-        event.preventDefault()
-        inputRef.current?.focus()
-        return
-      }
-      if (lower === 'j' || key === 'ArrowDown') {
-        event.preventDefault()
-        moveSelection(1)
-        return
-      }
-      if (lower === 'k' || key === 'ArrowUp') {
-        event.preventDefault()
-        moveSelection(-1)
-        return
-      }
-      if (lower === 'h') {
-        event.preventDefault()
-        movePanel(-1)
-        return
-      }
-      if (lower === 'l') {
-        event.preventDefault()
-        movePanel(1)
-        return
-      }
-      if (key === 'ArrowLeft') {
-        event.preventDefault()
-        changePage(currentPage - 1)
-        return
-      }
-      if (key === 'ArrowRight') {
-        event.preventDefault()
-        changePage(currentPage + 1)
-        return
-      }
-      if (key === 'Enter' || lower === 'o') {
-        event.preventDefault()
-        handleOpenSelected()
-        return
-      }
-      if (lower === 's') {
-        event.preventDefault()
-        handleCycleStatus()
-        return
-      }
-      if (lower === 'c') {
-        event.preventDefault()
-        handleCopyLink()
-        return
-      }
-      if (lower === 'b') {
-        event.preventDefault()
-        handleOpenInBrowser()
-        return
-      }
-      if (lower === 'n') {
-        event.preventDefault()
-        handleOpenPublishedNotes()
-        return
-      }
-      if (lower === 'd') {
-        event.preventDefault()
-        if (!actionsOpen) setActionsOpen(true)
-        if (selectedPaper) setTodoistModalPaper(selectedPaper)
-        setFocusPanel('actions')
-        return
-      }
-      if (lower === 'p' && actionsOpen) {
-        event.preventDefault()
-        handlePreviewNotes()
-        return
-      }
-      if (lower === 'r') {
-        event.preventDefault()
-        handleToggleImportant()
-        return
-      }
-      if (lower === 'x') {
-        event.preventDefault()
-        if (selectedPaper) setCollectionModalPaper(selectedPaper)
-        return
-      }
-      if (lower === 'e') {
-        event.preventDefault()
-        openMetadataEditor()
-        return
-      }
-      if (lower === 'f') {
-        event.preventDefault()
-        handleOfflineToggle()
-        return
-      }
-      if (lower === 'm') {
-        event.preventDefault()
-        if (selectedNeedsMetadata) handleFetchMetadata(selectedPaper)
-        return
-      }
-      if (key === 'Backspace') {
-        event.preventDefault()
-        handleDeletePaper()
-        return
-      }
-      if (key === '[') {
-        event.preventDefault()
-        changePage(currentPage - 1)
-        return
-      }
-      if (key === ']') {
-        event.preventDefault()
-        changePage(currentPage + 1)
-      }
+      const actions = [
+        ['library', 'actions', () => {
+          setActionsOpen((prev) => !prev)
+          setFocusPanel((prev) => (!actionsOpen ? 'actions' : prev === 'actions' ? 'dossier' : prev))
+        }],
+        ['library', 'search', () => inputRef.current?.focus()],
+        ['library', 'down', () => moveInFocusedPanel(1)],
+        ['library', 'up', () => moveInFocusedPanel(-1)],
+        ['library', 'panelLeft', () => movePanel(-1)],
+        ['library', 'panelRight', () => movePanel(1)],
+        ['library', 'prevPage', () => changePage(currentPage - 1)],
+        ['library', 'nextPage', () => changePage(currentPage + 1)],
+        ['library', 'open', () => {
+          if (focusPanel === 'actions') {
+            const action = railActions[railIndex]
+            if (action && !action.disabled) action.onClick()
+          } else {
+            handleOpenSelected()
+          }
+        }],
+        ['library', 'browser', handleOpenInBrowser],
+        ['library', 'notes', handleOpenPublishedNotes],
+        ['library', 'preview', () => actionsOpen && handlePreviewNotes()],
+        ['library', 'schedule', () => {
+          if (!actionsOpen) setActionsOpen(true)
+          if (selectedPaper) setTodoistModalPaper(selectedPaper)
+          setFocusPanel('actions')
+        }],
+        ['library', 'offline', handleOfflineToggle],
+        ['library', 'edit', openMetadataEditor],
+        ['library', 'metadata', () => selectedNeedsMetadata && handleFetchMetadata(selectedPaper)],
+        ['library', 'delete', handleDeletePaper],
+        ['paper', 'status', handleCycleStatus],
+        ['paper', 'important', handleToggleImportant],
+        ['paper', 'collection', () => selectedPaper && setCollectionModalPaper(selectedPaper)],
+        ['paper', 'copyLink', handleCopyLink],
+      ]
+      // Shift+Delete is the only shortcut here that needs a modifier; everything else is a bare key.
+      if ((event.ctrlKey || event.metaKey || event.altKey) && !isKey(event, 'library', 'delete')) return
+      const match = actions.find(([section, id]) => isKey(event, section, id))
+      if (!match) return
+      event.preventDefault()
+      match[2]()
     }
 
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [actionsOpen, currentPage, fetchingMetadataId, focusPanel, query, results.length, selectedNeedsMetadata, selectedPaper, setPage, totalPages, paperCollections])
+  }, [actionsOpen, currentPage, fetchingMetadataId, focusPanel, query, railActions, railIndex, results.length, selectedNeedsMetadata, selectedPaper, onBack, totalPages, paperCollections])
 
   // ── inline style helpers ──────────────────────────────────────────────────────
+  // Panel box. The panel that has keyboard focus (h/l) gets a brighter border so you can see where j/k go.
   const paneBase = (active) => ({
     background: 'color-mix(in srgb, var(--surface) 94%, var(--background))',
-    border: '1px solid var(--border)',
+    border: `1px solid ${active ? 'var(--focus-ring)' : 'var(--border)'}`,
     borderRadius: '8px',
     overflow: 'hidden',
     display: 'flex',
@@ -872,7 +846,7 @@ export default function SearchWorkbench({
         {/* Stack - library search lives inside here now */}
         <section ref={stackPaneRef} style={paneBase(focusPanel === 'stack')}>
           {/* Search input as the pane header */}
-          <div className="flex shrink-0 items-center gap-2 border-b border-divider px-3 py-3.5">
+          <div className="relative flex shrink-0 items-center gap-2 border-b border-divider px-3 py-3.5">
             <div className="rx-library-search min-w-0 flex-1">
               <input
                 ref={inputRef}
@@ -880,17 +854,50 @@ export default function SearchWorkbench({
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Your Library..."
+                onKeyDown={onSearchKeyDown}
+                onFocus={() => setSearchFocused(true)}
+                onBlur={() => setSearchFocused(false)}
+                placeholder="Your Library…  try status:reading"
+                autoComplete="off"
+                spellCheck={false}
               />
             </div>
             <div className="flex shrink-0 items-center gap-1.5 border-l border-divider pl-2">
               <span className="whitespace-nowrap font-code text-small text-text-muted">{totalLabel}</span>
             </div>
+            {queryMenuOpen && (
+              <div ref={queryMenuRef} className="rx-query-menu" role="listbox" aria-label="Filter suggestions">
+                {queryMenuRows.map((row, index) => (
+                  <button
+                    key={`${row.kind}-${row.label}`}
+                    type="button"
+                    role="option"
+                    tabIndex={-1}
+                    className="rx-query-menu-row"
+                    data-kind={row.kind}
+                    aria-selected={index === queryMenuIndex}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onMouseEnter={() => setQueryMenuIndex(index)}
+                    onClick={() => acceptQueryMenuRow(row)}
+                  >
+                    <strong>{row.label}</strong>
+                    <small>{row.detail}</small>
+                    {row.kind === 'complete' && <kbd>Tab</kbd>}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
           {collectionFilter && <div className="flex items-center justify-between gap-2 border-b border-divider bg-[color-mix(in_srgb,var(--accent)_7%,transparent)] px-3 py-2"><span className="font-code text-very-small text-accent">collection: {collectionFilter.name}</span><Button variant="ghost" size="link" onClick={onClearCollectionFilter}>Clear</Button></div>}
 
-          <div ref={listRef} style={{ flex:1, overflowY:'auto', padding:'6px' }}>
-            {loading ? (
+          {/* Results. Placeholder rows only show on the very first load; after that the previous results
+              stay on screen (slightly dimmed) until the new ones arrive, so typing doesn't flicker. */}
+          <div
+            ref={listRef}
+            aria-busy={loading}
+            style={{ flex:1, overflowY:'auto', padding:'6px', opacity: loading && results.length ? 0.6 : 1, transition: 'opacity .15s ease' }}
+          >
+            {loading && results.length === 0 ? (
               <div style={{ display:'flex', flexDirection:'column', gap:'5px' }}>
                 {[1,2,3,4,5].map(i => (
                   <div key={i} className="rx-list-skeleton-row">
@@ -903,13 +910,23 @@ export default function SearchWorkbench({
             ) : results.length === 0 ? (
               <div className="rx-empty-state">
                 <div className="rx-empty-state-inner">
+                  {/* Empty states always offer the next step: clear the search, or go add papers. */}
                   <div className="rx-empty-state-title">
-                    {query.trim() ? 'No matching papers' : 'Your library is empty'}
+                    {query.trim() ? 'No matching papers' : collectionFilter ? 'This collection is empty' : 'Your library is empty'}
                   </div>
                   <div className="rx-empty-state-copy">
                     {query.trim()
-                      ? 'Try a title word, author name, arXiv ID, or clear the query to return to the full library.'
-                      : 'Add an arXiv URL or upload a PDF from Home. New papers will appear here.'}
+                      ? 'Try a title word, author name, or arXiv ID.'
+                      : 'Paste arXiv links or PDF links, and they will show up here.'}
+                  </div>
+                  <div className="mt-4">
+                    {query.trim() ? (
+                      <Button variant="secondary" onClick={() => { setQuery(''); inputRef.current?.focus() }}>Clear search</Button>
+                    ) : (
+                      <Button variant="secondary" onClick={() => onAddPapers?.(collectionFilter || null)}>
+                        {collectionFilter ? `Add papers to ${collectionFilter.name}` : 'Add papers'}
+                      </Button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -922,7 +939,7 @@ export default function SearchWorkbench({
                       key={paper.id}
                       type="button"
                       data-index={idx}
-                      onClick={() => { setSelectedIndex(idx); setFocusPanel('stack') }}
+                      onClick={() => handleRowTap(idx)}
                       className="rx-paper-row animate-stagger-fade"
                       data-active={active}
                       data-collection-colored={Boolean(paper.collection_color)}
@@ -937,7 +954,7 @@ export default function SearchWorkbench({
                       </div>
                       <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', gap:'8px' }}>
                         <span className="rx-paper-row-meta rx-meta">{paper.id}</span>
-                        <span className="rx-status-mark" data-status={paper.status || 'queued'} style={paper.collection_color ? { color: paper.collection_color } : undefined}>
+                        <span className="rx-status-mark" data-status={paper.status || 'queued'}>
                           <span className="rx-status-dot" />
                           <span>{paper.status || 'queued'}</span>
                         </span>
@@ -992,7 +1009,7 @@ export default function SearchWorkbench({
                       onClick={() => handleFetchMetadata(selectedPaper)}
                       disabled={selectedMetadataFetching}
                     >
-                      {selectedMetadataFetching ? 'Fetching...' : 'Metadata Missing'}
+                      {selectedMetadataFetching ? 'Fetching metadata…' : 'Fetch metadata'}
                     </Button>
                   </div>
                 ) : null}
@@ -1015,38 +1032,20 @@ export default function SearchWorkbench({
         {actionsOpen && (
           <aside className="animate-actions-in" style={paneBase(focusPanel === 'actions')}>
             <div className="shrink-0 px-5 pb-2 pt-3.5 text-very-small font-bold uppercase tracking-[0.08em] text-text-muted">
-              Toolbar
+              Actions
             </div>
             <div style={{ flex:1, overflowY:'auto', padding:'6px', display:'flex', flexDirection:'column', gap:'1px' }}>
-              {[
-                { name: selectedIsOpenReview ? 'Open in browser' : 'Open in Reader', sub:null, key:'Enter', onClick: handleOpenSelected },
-                selectedNeedsMetadata ? {
-                  name: selectedMetadataFetching ? 'Fetching Metadata...' : 'Fetch Metadata',
-                  sub:null,
-                  key:'M',
-                  onClick: () => handleFetchMetadata(selectedPaper),
-                  disabled: selectedMetadataFetching,
-                } : null,
-                { name:'Copy Link', sub:null, key:'C', onClick: handleCopyLink },
-                { name:'Open in browser', sub:null, key:'B', onClick: handleOpenInBrowser },
-                { name:'Cycle Status', sub:null, key:'S', onClick: handleCycleStatus },
-                { name:'Preview and publish notes', sub:null, key:'P', onClick: handlePreviewNotes, disabled: publicationLoading || !publication },
-                publication?.publishedUrl ? { name:'Open Published Notes', sub:null, key:'N', onClick: handleOpenPublishedNotes } : null,
-                publication?.published ? { name:'Unpublish Notes', sub:null, key:null, danger:true, onClick: handleUnpublishNotes, disabled: publicationLoading } : null,
-                { name: Number(selectedPaper?.important) === 1 ? 'Remove important mark' : 'Mark as important', sub:null, key:'R', onClick: handleToggleImportant },
-                { name: paperHasTodoistTask(selectedPaper) ? 'Edit Schedule' : 'Schedule', sub:null, key:'D', onClick: () => selectedPaper && setTodoistModalPaper(selectedPaper) },
-                { name: Number(selectedPaper?.offline_pinned) === 1 ? 'Remove Offline Copy' : 'Pin Offline', sub:null, key:'F', onClick: handleOfflineToggle },
-                { name:'Assign to collection', sub:null, key:'X', onClick: () => selectedPaper && setCollectionModalPaper(selectedPaper) },
-                { name:'Delete Paper', sub:null, key:'Backspace', danger: true, onClick: handleDeletePaper, disabled: deletingPaperId === selectedPaper?.id, busyLabel:'Deleting...' },
-              ].filter(Boolean).map((act) => (
+              {railActions.map((act, actIndex) => (
                 <button
                   key={act.name}
                   type="button"
+                  data-rail-index={actIndex}
+                  data-active={focusPanel === 'actions' && actIndex === railIndex}
                   onClick={act.onClick}
                   disabled={!selectedPaper || act.disabled}
-                  className={act.danger
+                  className={'rx-rail-action ' + (act.danger
                     ? 'flex w-full items-center justify-between gap-2.5 rounded-[7px] border border-transparent bg-transparent px-2.5 py-2 text-left transition-colors hover:border-red-500/25 hover:bg-red-500/[0.07] disabled:opacity-40'
-                    : 'flex w-full items-center justify-between gap-2.5 rounded-[7px] border border-transparent bg-transparent px-2.5 py-2 text-left transition-colors hover:border-divider hover:bg-foreground/[0.05] disabled:opacity-40'
+                    : 'flex w-full items-center justify-between gap-2.5 rounded-[7px] border border-transparent bg-transparent px-2.5 py-2 text-left transition-colors hover:border-divider hover:bg-foreground/[0.05] disabled:opacity-40')
                   }
                 >
                   <div>
@@ -1128,7 +1127,6 @@ export default function SearchWorkbench({
       {todoistModalPaper && (
         <TodoistTaskModal
           paper={todoistModalPaper}
-          getStatusColor={getStatusColor}
           addToast={addToast}
           onCreated={(taskId) => {
             setResults((prev) => prev.map((paper) => (
@@ -1140,7 +1138,7 @@ export default function SearchWorkbench({
           onClose={() => setTodoistModalPaper(null)}
         />
       )}
-      {collectionModalPaper && <CollectionAssignModal paper={collectionModalPaper} onClose={() => setCollectionModalPaper(null)} onChanged={() => loadCollections().catch(() => {})} addToast={addToast} />}
+      {collectionModalPaper && <CollectionAssignModal paper={collectionModalPaper} onClose={() => setCollectionModalPaper(null)} onChanged={() => loadPaperCollections(collectionModalPaper.id).catch(() => {})} addToast={addToast} />}
       {metadataEditPaper && (
           <Modal
             as="form"
@@ -1150,17 +1148,12 @@ export default function SearchWorkbench({
             className="max-w-2xl"
             aria-labelledby="edit-paper-details-title"
           >
-            <ModalHeader className="flex items-center justify-between">
-              <h2 id="edit-paper-details-title" className="text-small font-semibold text-text">Edit paper details</h2>
-              <Button
-                variant="ghost"
-                size="small"
-                onClick={() => setMetadataEditPaper(null)}
-                disabled={metadataSaving}
-              >
-                Close
-              </Button>
-            </ModalHeader>
+            <DialogHeader
+              title="Edit paper details"
+              titleId="edit-paper-details-title"
+              onClose={() => setMetadataEditPaper(null)}
+              closeDisabled={metadataSaving}
+            />
             <ModalContent className="space-y-4">
               <label className="block">
                 <span className="mb-1 block text-very-small font-medium uppercase tracking-wider text-muted">Title</span>
@@ -1190,7 +1183,7 @@ export default function SearchWorkbench({
             </ModalContent>
             <ModalFooter>
               <Button
-                variant="secondary"
+                variant="ghost"
                 onClick={() => setMetadataEditPaper(null)}
                 disabled={metadataSaving}
               >
@@ -1200,7 +1193,7 @@ export default function SearchWorkbench({
                 type="submit"
                 disabled={metadataSaving}
               >
-                {metadataSaving ? 'Saving...' : 'Save'}
+                {metadataSaving ? 'Saving…' : 'Save'}
               </Button>
             </ModalFooter>
           </Modal>
