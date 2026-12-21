@@ -123,7 +123,7 @@ function ImportantWheel({ papers, selectedIndex, onSelect, onOpen }) {
     }
   }, [onSelect, selectedIndex, n, wraps])
 
-  if (!n) return <p className="hd-empty">Mark a paper important and it will turn up here.</p>
+  if (!n) return <p className="hd-empty">Star a paper (*) and it gets a tab, and turns up here.</p>
 
   return (
     <div className="hd-wheel" ref={wheelRef}>
@@ -145,7 +145,8 @@ function ImportantWheel({ papers, selectedIndex, onSelect, onOpen }) {
             }}
             onClick={() => (a === 0 ? onOpen(paper) : onSelect(index))}
           >
-            <span className="hd-spoke-n">{String(index + 1).padStart(2, '0')}</span>
+            {/* The paper's tab number (g1…g9 in the Reader), since important papers are the tabs. */}
+            <span className="hd-spoke-n">{String(paper.tab ?? index + 1).padStart(2, '0')}</span>
             <span className="hd-spoke-t">{paper.title || paper.id}</span>
             <span className="hd-spoke-m">{paperWhere(paper)} · opened {relativeTime(paper.last_accessed_at || paper.created_at)}</span>
           </button>

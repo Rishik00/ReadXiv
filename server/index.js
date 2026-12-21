@@ -8,7 +8,7 @@ import { initDB } from './db.js';
 import { checkScheduledBackup } from './backup.js';
 import papersRouter from './routes/papers.js';
 import searchRouter from './routes/search.js';
-import arxivRouter from './routes/arxiv.js';
+import arxivRouter, { addArxivPaper } from './routes/arxiv.js';
 import readerRouter from './routes/reader.js';
 import todoistRouter from './routes/todoist.js';
 import semanticScholarSettingsRouter from './routes/semanticScholarSettings.js';
@@ -60,6 +60,49 @@ app.use('/api/dashboard', dashboardRouter);
 app.use('/api/backup', backupRouter);
 app.use('/api/publish', publishRouter);
 app.use('/api/collections', collectionsRouter);
+
+// One-click add link, for pages like Roundup: GET /add?arxiv=<id or arXiv URL>.
+// Same add as the app and the extension (POST /api/arxiv/add): the paper goes in now and gets its
+// title, authors and PDF in the background, ending up Queued. A paper already in the library is left
+// as it is. Answers with a small page linking to the paper. No auth, like the rest of the server:
+// reachable only on this machine and over Tailscale.
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+}
+
+function addLinkPage({ heading, detail, paperId, ok }) {
+  const links = paperId
+    ? `<a href="/p/${encodeURIComponent(paperId)}">Open in ReadXiv</a> · <a href="/library">Open Library</a> · <a href="https://arxiv.org/abs/${encodeURIComponent(paperId)}">arXiv page</a>`
+    : '<a href="/library">Open Library</a>';
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${escapeHtml(heading)} · ReadXiv</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#17181c;color:#e4e5ea;font:16px/1.5 Georgia,serif}
+main{max-width:30rem;padding:1.5rem 1.75rem;border:1px solid #2e313b;border-left:3px solid ${ok ? '#7d9a8c' : '#f87171'};background:#1f2128}
+h1{margin:0 0 .35rem;font-size:1.25rem}p{margin:0 0 1rem;color:#8b909e;font-family:"Courier New",monospace;font-size:.85rem}a{color:#7d9a8c}</style>
+</head><body><main><h1>${escapeHtml(heading)}</h1><p>${escapeHtml(detail)}</p><div>${links}</div></main></body></html>`;
+}
+
+app.get('/add', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const paper = await addArxivPaper(req.query.arxiv);
+    const title = paper.title && !String(paper.title).startsWith('arXiv:') ? paper.title : `arXiv:${paper.id}`;
+    res.status(paper.alreadyExists ? 200 : 201).send(addLinkPage({
+      ok: true,
+      heading: paper.alreadyExists ? 'Already in your library' : 'Added to ReadXiv',
+      detail: paper.alreadyExists
+        ? `${title} (status: ${paper.status})`
+        : `${title}. Title, authors and PDF are loading; it will show as Queued.`,
+      paperId: paper.id,
+    }));
+  } catch (error) {
+    res.status(error.status || 500).send(addLinkPage({
+      ok: false,
+      heading: 'Paper not added',
+      detail: error.status === 400 ? 'Give an arXiv ID or link, like /add?arxiv=2301.07041' : error.message,
+    }));
+  }
+});
 
 // Health check
 app.get('/health', (req, res) => {

@@ -104,4 +104,11 @@ button { font: inherit; }
 .add-button:disabled { border-color: var(--border); background: var(--surface); color: var(--muted); cursor: default; }
 .button-key { font-size: 15px; }
 [hidden] { display: none !important; }
+
+/* Reproduce toggle row */
+.reproduce-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--border); background: var(--surface); cursor: pointer; }
+.reproduce-label { display: block; font-weight: 700; }
+.reproduce-hint { display: block; margin-top: 2px; color: var(--muted); font-family: "Courier New", Courier, monospace; font-size: 10px; }
+.reproduce-row input { width: 34px; height: 18px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.reproduce-row input:disabled { cursor: default; }
 @media (prefers-reduced-motion: reduce) { .add-button, .visit-button { transition: none; } }

@@ -1529,16 +1529,32 @@ mjx-container[display="true"] {
   height: auto;
 }
 
-.readxiv-mdx-editor [role='toolbar'] {
-  flex-wrap: wrap;
-  gap: 8px;
-  background: var(--surface-1);
+/* The editor's own toolbar row stays empty: its buttons (image, $, $$) are portalled into the
+   Notes / References header (.notes-header-tools in Reader.jsx), so the row is hidden. */
+.readxiv-mdx-editor [role='toolbar'] { display: none; }
+.notes-header-tools { display: flex; align-items: center; gap: 2px; color: var(--text); }
+
+.notes-header-tools button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 4px;
   color: var(--text);
-  border-bottom: 1px solid var(--divider);
-  margin-bottom: 16px;
+  border-radius: 4px;
+  cursor: pointer;
 }
 
-.notes-equation-button,
+.notes-header-tools button:hover {
+  background: var(--surface-2);
+}
+
+.notes-header-tools .notes-equation-button {
+  font-family: var(--font-code);
+  font-size: var(--font-size-medium);
+}
+
 .notes-image-error button {
   padding: 4px 8px;
   border: 1px solid var(--control-border);
@@ -1548,7 +1564,7 @@ mjx-container[display="true"] {
   font-size: var(--font-size-small);
 }
 
-.notes-equation-button:focus-visible,
+.notes-header-tools button:focus-visible,
 .notes-image-error button:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
@@ -1661,7 +1677,10 @@ mjx-container[display="true"] {
 .reader-figure-toggle[aria-pressed='true'] { outline: 2px solid var(--accent); }
 .readxiv-pdfjs-figure-mode .readxiv-pdfjs-container { touch-action: none; cursor: crosshair; user-select: none; }
 .readxiv-pdfjs-figure-mode :is(.textLayer, .annotationLayer) { pointer-events: none; }
-.reader-figure-selection { position: absolute; pointer-events: none; z-index: 10; border: 2px solid var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+/* The figure box is drawn on the PDF page itself, so it follows the page, not the app theme:
+   black dashes on a normal (white) page, white dashes when PDF dark mode is on. */
+.reader-figure-selection { position: absolute; pointer-events: none; z-index: 10; border: 2px dashed #000; background: rgba(0, 0, 0, 0.06); }
+.readxiv-pdfjs-dark .reader-figure-selection { border-color: #fff; background: rgba(255, 255, 255, 0.08); }
 .reader-figure-controls {
   position: absolute;
   top: 16px;
@@ -1679,6 +1698,7 @@ mjx-container[display="true"] {
   background: var(--surface-1);
   box-shadow: var(--elevation-1);
   font-size: var(--font-size-small);
+  user-select: none;
 }
 .reader-figure-controls [role='alert'] { color: var(--danger); }
 .reader-cited-reference:focus-visible,
@@ -1729,33 +1749,25 @@ mjx-container[display="true"] {
   }
 }
 
-/* Reader floating toolbar — mockup-8: pill slides from the round toggle */
-.reader-pdf-toolbar-m8 .reader-pdf-toolbar-m8-toggle {
-  opacity: 1;
-  pointer-events: auto;
-  transition: opacity 180ms ease, background-color 150ms ease, border-color 150ms ease;
+/* Reader bottom bars (toolbar and g tabs): centred under the PDF by useCentredOver, which sets `left`
+   to the panel's centre; they slide up a little each time they appear (h, g). */
+.reader-bottom-bar-host { transform: translateX(-50%); }
+.reader-bottom-bar { animation: reader-bottom-bar-enter 220ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+@keyframes reader-bottom-bar-enter {
+  from { opacity: 0; transform: translateY(12px) scale(0.98); }
+  to { opacity: 1; transform: none; }
 }
+@media (prefers-reduced-motion: reduce) { .reader-bottom-bar { animation: none; } }
 
-.reader-pdf-toolbar-m8.reader-pdf-toolbar-m8-idle:not(.reader-pdf-toolbar-m8-expanded) .reader-pdf-toolbar-m8-toggle {
-  opacity: 0;
-  pointer-events: none;
-}
-
-.reader-pdf-toolbar-m8 .reader-pdf-toolbar-m8-panel {
-  opacity: 0;
-  transform: translateX(-20px) scale(0.95);
-  pointer-events: none;
-  transition:
-    opacity 0.3s cubic-bezier(0.4, 0, 0.2, 1),
-    transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-  transform-origin: left center;
-}
-
-.reader-pdf-toolbar-m8.reader-pdf-toolbar-m8-expanded .reader-pdf-toolbar-m8-panel {
-  opacity: 1;
-  transform: translateX(0) scale(1);
-  pointer-events: auto;
-}
+/* Tabs: same pill as the toolbar; one tab per filled slot, number + title, current one filled in. */
+.reader-tab-bar { display: flex; max-width: 100%; align-items: center; gap: 4px; padding: 6px; border: 1px solid var(--border); border-radius: 18px; background: var(--surface); box-shadow: 0 3px 14px rgba(0, 0, 0, 0.45); overflow-x: auto; }
+.reader-tab { display: inline-flex; min-width: 0; max-width: 15rem; align-items: center; gap: 8px; padding: 6px 12px 6px 6px; border: 1px solid var(--border); border-radius: 14px; background: var(--background); color: var(--text-muted); font-size: var(--font-size-small); white-space: nowrap; }
+.reader-tab:hover { color: var(--foreground); }
+.reader-tab[aria-current='true'] { border-color: var(--foreground); color: var(--foreground); }
+.reader-tab kbd { display: inline-grid; flex: none; place-items: center; width: 1.4rem; height: 1.4rem; border-radius: 999px; background: var(--surface-2, var(--border)); font-family: var(--font-mono); font-size: var(--font-size-very-small); }
+.reader-tab[aria-current='true'] kbd { background: var(--foreground); color: var(--background); }
+.reader-tab-title { overflow: hidden; text-overflow: ellipsis; }
+.reader-tab-empty { padding: 6px 10px; color: var(--text-muted); font-size: var(--font-size-small); }
 
 .readxiv-pdfjs-root {
   position: relative;
@@ -2136,20 +2148,16 @@ mjx-container[display="true"] {
 .home-scene { position: relative; display: grid; place-items: center; height: 100%; min-height: 560px; padding: 5.5rem var(--page-gutter) 4.5rem; scroll-snap-align: start; }
 
 .home-greeting { width: min(62rem, 100%); text-align: center; animation: home-greeting-enter .7s cubic-bezier(.16, 1, .3, 1) both; }
-.home-dateline { margin: 0; color: var(--home-ink2); font-family: var(--font-mono); font-size: var(--font-size-very-small); letter-spacing: .14em; text-transform: uppercase; }
+.home-dateline { margin: 0; color: var(--home-ink2); font-family: var(--font-mono); font-size: calc(var(--font-size-very-small) * 1.15); letter-spacing: .14em; text-transform: uppercase; }
 .home-shell .home-greeting-title { margin: 1.1rem auto 0; max-width: 20ch; color: var(--foreground); font-family: var(--font-serif); font-size: clamp(2.6rem, 5.6vw, 5rem); font-weight: 430; line-height: 1.04; letter-spacing: -.045em; }
 .home-shell .home-greeting-title em { font-weight: 330; }
 .home-bar-slot { height: 3.9rem; margin: 2.8rem auto 0; }
 .home-cue { position: absolute; right: 0; bottom: 4.4rem; left: 0; display: flex; width: max-content; margin: 0 auto; align-items: center; gap: .6rem; padding: 0; border: 0; background: none; color: var(--home-faint); font-family: var(--font-mono); font-size: var(--font-size-very-small); cursor: pointer; }
 .home-shell.show-keys .home-cue { animation: home-rise .2s var(--home-ease) both, home-cue-bob 2.8s ease-in-out .2s infinite; }
 @keyframes home-cue-bob { 50% { transform: translateY(4px); } }
-.home-shell.is-docked .home-cue { opacity: 0; }
 
-/* The bar: a serif line under the greeting; a pill once docked. */
+/* The bar: a serif line under the greeting. */
 .home-dock { position: absolute; top: 0; right: 0; left: 0; z-index: 20; width: min(42rem, calc(100% - 3rem)); margin: 0 auto; transition: width .52s var(--home-ease); animation: home-bar-enter .65s cubic-bezier(.16, 1, .3, 1) both; animation-delay: .18s; -webkit-app-region: no-drag; }
-.home-shell.is-gliding .home-dock { transition: top .52s var(--home-ease), width .52s var(--home-ease); }
-.home-shell.is-docked .home-dock { width: min(29rem, calc(100% - 6rem)); }
-.home-shell.is-docked .home-dock[data-active="true"] { width: min(42rem, calc(100% - 3rem)); }
 .home-dock-context { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: .6rem; padding: .45rem .8rem; border: 1px solid; border-radius: 10px; background: color-mix(in srgb, var(--surface) 85%, transparent); font-size: var(--font-size-small); }
 .home-bar { display: flex; align-items: center; gap: .9rem; padding: .85rem .25rem; border-bottom: 1px solid color-mix(in srgb, var(--foreground) 36%, var(--border)); transition: padding .52s var(--home-ease), border-color .16s ease, border-radius .52s var(--home-ease), background .52s ease; }
 .home-bar:focus-within { border-color: var(--foreground); }
@@ -2161,10 +2169,6 @@ mjx-container[display="true"] {
 .home-bar-input::placeholder, .home-bar-area::placeholder { color: var(--home-faint); }
 .home-dock[data-mode="add"] .home-bar { align-items: flex-start; }
 .home-bar-hint { display: flex; flex: none; align-items: center; gap: .4rem; color: var(--home-faint); font-family: var(--font-mono); font-size: var(--font-size-very-small); }
-.home-shell.is-docked .home-bar { padding: .5rem 1.1rem; border: 1px solid var(--home-line); border-radius: 999px; background: color-mix(in srgb, var(--surface) 82%, transparent); backdrop-filter: blur(12px); }
-.home-shell.is-docked .home-bar:focus-within { border-color: var(--foreground); }
-.home-shell.is-docked .home-dock[data-mode="add"] .home-bar { border-radius: 16px; }
-.home-shell.is-docked .home-bar-input { font-size: 1rem; }
 .home-shell kbd { display: inline-grid; place-items: center; min-width: 1.25rem; height: 1.25rem; padding: 0 .3rem; border: 1px solid var(--home-line); border-bottom-width: 2px; border-radius: 5px; background: color-mix(in srgb, var(--surface) 80%, var(--background)); color: var(--home-ink2); font-family: var(--font-mono); font-size: .6875rem; font-weight: 500; line-height: 1; }
 
 .home-bar-out { position: absolute; top: calc(100% + .75rem); right: 0; left: 0; max-height: 52vh; overflow-y: auto; padding: .4rem; border: 1px solid var(--home-line); border-radius: 16px; background: color-mix(in srgb, var(--surface) 94%, transparent); box-shadow: var(--elevation-3); backdrop-filter: blur(16px); animation: home-rise .22s var(--home-ease) both; }
@@ -2284,10 +2288,6 @@ mjx-container[display="true"] {
 .rx-query-menu-row[aria-selected='true'] { background: color-mix(in srgb, var(--accent) 14%, transparent); }
 .rx-query-menu-row kbd { font-family: inherit; opacity: .7; }
 
-/* Reader slots: the Ctrl+1…9 papers, a small group in the reader toolbar. */
-.reader-slot { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 999px; color: var(--text-muted); font-family: var(--font-mono); font-size: var(--font-size-very-small); }
-.reader-slot:hover { color: var(--foreground); }
-.reader-slot[aria-current='true'] { background: var(--foreground); color: var(--background); }
 
 /* ── iPad only ─────────────────────────────────────────────────────────────
    Everything below is scoped to [data-device='ipad'] (set in main.jsx) or to
@@ -2344,8 +2344,11 @@ mjx-container[display="true"] {
   width: 3px;
 }
 
+/* Key hints mean nothing without a keyboard. */
+[data-device='ipad'] .collections-keys { display: none; }
+
 /* Finger-sized PDF toolbar buttons. */
-[data-device='ipad'] .reader-pdf-toolbar-m8 button {
+[data-device='ipad'] .reader-bottom-bar button {
   min-width: 2.75rem;
   min-height: 2.75rem;
 }

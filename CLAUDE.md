@@ -51,7 +51,7 @@ This is a **three-layer desktop app** called "Papyrus" (internal name) / "ReadXi
    - **Shelf** — browse/filter all papers with fuzzy search.
    - **Reader** — split-pane view: left is `PdfViewer` (pdf.js canvas rendering with highlight draw mode), right is a markdown notes editor with live preview toggle. PDF poll-checks every 2 s while `status === 'loading'`. Notes auto-save with a 500 ms debounce via `PUT /api/reader/:id/notes`.
    - **Settings** — theme and font family selector; state persisted in `localStorage` under `papyrus-settings`.
-   - Keyboard shortcuts: every binding is defined once in `client/src/lib/keymap.js`; page handlers match keys with `isKey()` and the Help page renders the same list. There is no Space leader or Ctrl+K: `l` opens Library, Esc goes back, and rare commands (Backup, Settings) are typed into the Home Find bar.
+   - Keyboard shortcuts: every binding is defined once in `client/src/lib/keymap.js`; page handlers match keys with `isKey()` and the Help page renders the same list. There is no Space leader or Ctrl+K: `l` opens Library, Esc goes back, `s` on Home opens Settings, and the rare Backup command is typed into the Home Find bar.
 
 ## Theming
 

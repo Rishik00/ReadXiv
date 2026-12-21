@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { createPortal } from 'react-dom';
 import axios from 'axios';
 import MarkdownIt from 'markdown-it';
 import {
@@ -25,7 +26,7 @@ import {
 } from '@mdxeditor/editor';
 import '@mdxeditor/editor/style.css';
 import PdfViewer from '../components/PdfViewer';
-import ReaderPdfFloatingToolbar, { createToolbarMetricsStore } from '../components/ReaderPdfFloatingToolbar';
+import ReaderPdfFloatingToolbar, { createToolbarMetricsStore, ReaderTabBar } from '../components/ReaderPdfFloatingToolbar';
 import { InsertEquation, latexEditorPlugin } from '../components/LatexEditorPlugin';
 import { Card, CardContent } from '../components/ui/card';
 import { Button } from '../components/ui/button';
@@ -310,7 +311,7 @@ function isPlaceholderPaperTitle(paper) {
 }
 
 const Reader = forwardRef(function Reader(
-  { paper, setSelectedPaper, setPage, settings, initialTab = 'edit', addToast, onExit, onHome, onLibrary, slots = [], slotSourceName, onOpenSlot },
+  { paper, setSelectedPaper, setPage, settings, initialTab = 'edit', addToast, onExit, onHome, onLibrary, slots = [], onOpenSlot, onSlotsChanged },
   ref
 ) {
   const renderCountRef = useRef(0);
@@ -343,6 +344,9 @@ const Reader = forwardRef(function Reader(
   // so page turns and zooming don't redraw the Reader and its notes editor.
   const [toolbarMetricsStore] = useState(createToolbarMetricsStore);
   const [readerToolbarExpanded, setReaderToolbarExpanded] = useState(() => !readerToolbarHidden());
+  // The g tab menu: null (closed), 'pending' (g pressed, waiting a moment for a digit), 'open' (bar shown).
+  const [tabMenu, setTabMenu] = useState(null);
+  const tabMenuTimerRef = useRef(null);
   const progressSaveTimerRef = useRef(null);
   const lastReadingProgressRef = useRef(null);
   const [pageInputFocusNonce, setPageInputFocusNonce] = useState(0);
@@ -412,6 +416,8 @@ const Reader = forwardRef(function Reader(
   });
 
   const [imageUploadError, setImageUploadError] = useState('');
+  // Where the editor's buttons (image, $, $$) render: the Notes / References header, not their own row.
+  const notesToolsSlotRef = useRef(null);
   const mdxPlugins = useMemo(
     () => [
       headingsPlugin(),
@@ -433,7 +439,9 @@ const Reader = forwardRef(function Reader(
             const { data } = await axios.post('/api/reader/images', form);
             return data.url;
           } catch (error) {
-            setImageUploadError(error.response?.data?.error || error.message || 'Could not upload the image.');
+            setImageUploadError(error.response?.status === 404
+              ? 'Image upload is unavailable. Restart ReadXiv and try again.'
+              : error.response?.data?.error || (error.response ? 'Could not upload the image. Try again.' : error.message) || 'Could not upload the image.');
             throw error;
           }
         },
@@ -442,7 +450,7 @@ const Reader = forwardRef(function Reader(
         imagePreviewHandler: async (source) => source.startsWith('/api/reader/images/')
           ? new URL(source, axios.defaults.baseURL || window.location.origin).href : source,
       }),
-      toolbarPlugin({ toolbarContents: () => <><InsertImage /><InsertEquation /><InsertEquation display /></> }),
+      toolbarPlugin({ toolbarContents: () => <NotesHeaderTools slotRef={notesToolsSlotRef} /> }),
     ],
     []
   );
@@ -482,6 +490,8 @@ const Reader = forwardRef(function Reader(
       await axios.patch(`/api/papers/${encodeURIComponent(paperId)}`, { status: nextStatus });
       captureAction('reader_status_change', { route: 'reader', paperId, fromStatus: previousStatus, toStatus: nextStatus });
       if (nextStatus === 'done') {
+        // Finishing unstars the paper on the server, which frees its tab.
+        onSlotsChanged?.();
         addToast?.('Marked done', 'success');
         onExit?.();
       } else {
@@ -493,20 +503,27 @@ const Reader = forwardRef(function Reader(
       setSelectedPaper?.((prev) => (prev?.id === paperId ? { ...prev, status: previousStatus } : prev));
       addToast?.(err.response?.data?.error || 'Could not update status', 'error');
     }
-  }, [paperId, readerPaper?.status, setSelectedPaper, addToast, onExit]);
+  }, [paperId, readerPaper?.status, setSelectedPaper, addToast, onExit, onSlotsChanged]);
 
+  // * stars / unstars the paper. A star is a tab (important papers and tabs are one list), so starring
+  // is refused once every tab allowed in Settings is taken; the server picks the lowest free number.
   const toggleImportant = useCallback(async () => {
     if (!paperId) return;
     const important = Number(readerPaper?.important) !== 1;
+    if (important && slots.filter(Boolean).length >= slots.length) {
+      addToast?.(slots.length ? `All ${slots.length} tabs are taken. Unstar or finish one first.` : 'Tabs are off (turn them on in Settings)', 'info');
+      return;
+    }
     try {
       const { data } = await axios.patch(`/api/papers/${encodeURIComponent(paperId)}`, { important });
       setReaderPaper((prev) => (prev ? { ...prev, ...data } : prev));
       setSelectedPaper?.((prev) => (prev?.id === paperId ? { ...prev, ...data } : prev));
-      addToast?.(important ? 'Marked as important' : 'Removed from important papers', 'success');
+      onSlotsChanged?.();
+      addToast?.(important ? 'Starred, and added to your tabs' : 'Unstarred, and removed from your tabs', 'success');
     } catch (err) {
       addToast?.(err.response?.data?.error || 'Could not update important papers', 'error');
     }
-  }, [paperId, readerPaper?.important, setSelectedPaper, addToast]);
+  }, [paperId, readerPaper?.important, setSelectedPaper, addToast, slots, onSlotsChanged]);
 
   const copyPaperLink = useCallback(() => {
     const link = readerPaper?.url || (readerPaper?.id ? `https://arxiv.org/abs/${readerPaper.id}` : null);
@@ -951,6 +968,52 @@ const Reader = forwardRef(function Reader(
     }
   }, [notes, noteTab, paperId]);
 
+  // g opens the tab menu. A digit typed right after g (within ~200 ms) jumps straight to that tab, so
+  // g1…g9 never flash the bar; otherwise the tab bar slides in where the toolbar is.
+  function openTabMenu() {
+    setTabMenu('pending');
+    clearTimeout(tabMenuTimerRef.current);
+    tabMenuTimerRef.current = setTimeout(() => setTabMenu((menu) => (menu === 'pending' ? 'open' : menu)), 200);
+  }
+
+  const closeTabMenu = useCallback(() => {
+    clearTimeout(tabMenuTimerRef.current);
+    setTabMenu(null);
+  }, []);
+
+  // While the tab menu is pending or open, its keys come first (capture phase, before the 1/2/3 view keys):
+  // 1-9 open that tab, Esc or g closes. Any other key closes the menu and then does its usual thing.
+  useEffect(() => {
+    if (!tabMenu) return undefined;
+    const onKeyDown = (event) => {
+      if (event.ctrlKey || event.metaKey || event.altKey) { closeTabMenu(); return; }
+      const tabIndex = keyIndex(event, 'tabs', 'jump');
+      if (tabIndex >= 0) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        closeTabMenu();
+        const target = slots[tabIndex];
+        if (target && target.id !== paperId) onOpenSlot?.(target);
+        return;
+      }
+      if (isKey(event, 'tabs', 'close') || isKey(event, 'reader', 'tabs')) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+      closeTabMenu();
+    };
+    const onPointerDown = (event) => {
+      if (!event.target.closest?.('.reader-tab-bar')) closeTabMenu();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('pointerdown', onPointerDown, true);
+    };
+  }, [tabMenu, slots, paperId, onOpenSlot, closeTabMenu]);
+  useEffect(() => () => clearTimeout(tabMenuTimerRef.current), []);
+
   // Keys come from lib/keymap.js (reader, paper, and notes sections), which is also what Help shows.
   useEffect(() => {
     const onKeyDown = (e) => {
@@ -1003,6 +1066,8 @@ const Reader = forwardRef(function Reader(
         ['reader', 'notes', () => setReaderView('notes')],
         ['reader', 'jump', () => setPageInputFocusNonce((value) => value + 1)],
         ['reader', 'dark', () => pdfViewerRef.current?.togglePdfDarkMode?.()],
+        ['reader', 'select', () => pdfViewerRef.current?.startTextCursor?.()],
+        ['reader', 'tabs', openTabMenu],
         ['reader', 'toolbar', () => setReaderToolbarExpanded((value) => !value)],
         ['reader', 'focusMode', toggleFocusMode],
         ['paper', 'status', () => changeStatus(nextStatus(readerPaper?.status))],
@@ -1120,18 +1185,34 @@ const Reader = forwardRef(function Reader(
     return next;
   }
 
-  function insertQuoteFromHighlight({ text, page: quotePage }) {
+  // Every saved highlight lands here as a quote (and the Quote button on an old highlight does the same).
+  // In: the highlight's text, page and note. Out: a blockquote placed before "Opinions and Questions",
+  // ending in a [Page N] link that jumps the PDF back (followNotePageLink). `reveal` switches to the
+  // notes editor; automatic quotes don't, so highlighting never pulls you out of the References tab.
+  function insertQuoteFromHighlight({ text, page: quotePage, note, reveal = false }) {
     const quoteText = (text || '').trim();
     if (!quoteText) return;
+    // Notes for this paper haven't loaded yet: writing now would be overwritten when they arrive.
+    if (notesPaperIdRef.current !== paperId) {
+      addToast?.('Notes are still loading, so the quote was not added', 'info');
+      return;
+    }
+    const pageLink = `/p/${encodeURIComponent(paperId)}?page=${quotePage}`;
+    const noteText = (note || '').trim();
+    const quoteBlock = [
+      `> ${quoteText}`,
+      '>',
+      `> [Page ${quotePage}](${pageLink})`,
+      ...(noteText ? ['', noteText] : []),
+    ].join('\n');
     setNotes((prev) => {
       const withSections = ensureReaderSections(prev);
       const opinionsHeaderRegex = /\n##\s+Opinions and Questions/i;
       const opinionsMatch = withSections.match(opinionsHeaderRegex);
       const insertAt = opinionsMatch ? opinionsMatch.index : withSections.length;
-      const quoteBlock = `\n> ${quoteText}\n>\n> _Page ${quotePage}_\n`;
-      return `${withSections.slice(0, insertAt).trimEnd()}\n${quoteBlock}\n${withSections.slice(insertAt).trimStart()}`;
+      return `${withSections.slice(0, insertAt).trimEnd()}\n\n${quoteBlock}\n\n${withSections.slice(insertAt).trimStart()}`;
     });
-    setNoteTab('edit');
+    if (reveal) setNoteTab('edit');
   }
 
   function insertFigureIntoNotes({ url, page: figurePage }) {
@@ -1280,10 +1361,6 @@ const Reader = forwardRef(function Reader(
   }
 
   const readerToolbarProps = {
-    slots,
-    slotSourceName,
-    currentPaperId: paperId,
-    onOpenSlot,
     pdfViewerRef,
     pdfPanelRef,
     metricsStore: toolbarMetricsStore,
@@ -1297,11 +1374,12 @@ const Reader = forwardRef(function Reader(
     status: readerPaper?.status || 'queued',
     onChangeStatus: changeStatus,
     // iPad: Back / Home / Library sit in the toolbar, since Esc and l need a keyboard.
-    nav: IS_IPAD ? { onBack: onExit, onHome, onLibrary } : null,
+    nav: IS_IPAD ? { onBack: onExit, onHome, onLibrary, onTabs: () => setTabMenu('open') } : null,
   };
   // The toolbar shows even before the PDF is ready (or if it failed): status, view and template still
   // work, and the PDF-only buttons are disabled until a document is loaded.
-  const pdfToolbarShown = readerToolbarExpanded && !focusMode;
+  // The g tab bar takes the toolbar's spot while it's open (and shows even when the toolbar is hidden).
+  const pdfToolbarShown = readerToolbarExpanded && !focusMode && tabMenu !== 'open';
   const showPdfViewer = readerPaper?.hasPdf ?? (readerPaper?.status !== 'loading' && readerPaper?.status !== 'error');
 
   return (
@@ -1389,6 +1467,15 @@ const Reader = forwardRef(function Reader(
           </>
         )}
 
+        {tabMenu === 'open' && (
+          <ReaderTabBar
+            slots={slots}
+            currentPaperId={paperId}
+            onOpenSlot={(paper) => { closeTabMenu(); if (paper.id !== paperId) onOpenSlot?.(paper); }}
+            pdfPanelRef={pdfCollapsed ? null : pdfPanelRef}
+          />
+        )}
+
         {/* iPad fallback: with no PDF toolbar on screen, keep a way out of the Reader. */}
         {IS_IPAD && !pdfToolbarShown && !focusMode && (
           <IpadNav page="reader" onBack={onExit} onHome={onHome} onLibrary={onLibrary} />
@@ -1450,6 +1537,7 @@ const Reader = forwardRef(function Reader(
                 </button>
               </div>
               <div className="flex shrink-0 items-center gap-2">
+                <div ref={notesToolsSlotRef} className="notes-header-tools" onClick={(e) => e.stopPropagation()} />
                 <button
                   type="button"
                   onClick={(e) => {
@@ -1701,3 +1789,13 @@ const Reader = forwardRef(function Reader(
 });
 
 export default Reader;
+
+// The notes editor's buttons, drawn into the header slot through a portal. A portal keeps them inside
+// the editor's React context (they need the active editor), while placing them in the header row.
+// The editor only exists on the Notes tab, so the buttons disappear on References by themselves.
+function NotesHeaderTools({ slotRef }) {
+  const [slot, setSlot] = useState(null);
+  useEffect(() => { setSlot(slotRef.current); }, [slotRef]);
+  if (!slot) return null;
+  return createPortal(<><InsertImage /><InsertEquation /><InsertEquation display /></>, slot);
+}

@@ -11,7 +11,7 @@ import { DialogHeader, Modal, ModalContent, ModalFooter } from '../components/ui
 import { Textarea } from '../components/ui/textarea'
 import { captureAction, captureAppError, captureTiming, elapsedSince, startTimer } from '../lib/instrumentation'
 import { findLibraryQueryProblems, nextStatus, suggestLibraryQuery, useCollectionList } from '../lib/libraryQuery'
-import { displayKey, isKey, isTypingTarget, keyLabel } from '../lib/keymap'
+import { displayKey, isKey, isTypingTarget, keyIndex, keyLabel } from '../lib/keymap'
 import { IS_IPAD } from '../lib/device'
 
 /** Key hint for the actions rail, read from the keymap so it always matches the handler. */
@@ -62,6 +62,9 @@ export default function SearchWorkbench({
   onWorkspaceStateChange,
   collectionFilter,
   onClearCollectionFilter,
+  readerSlots = [],
+  onToggleReaderSlot,
+  onReaderSlotsChanged,
 }) {
   // Question: Why do we have these many UseState calls? why are we going to track the state of all of these things? 
   const [query, setQuery] = useState(workspaceState?.query ?? initialQuery)
@@ -268,17 +271,46 @@ export default function SearchWorkbench({
     }
   }
 
+  // * stars / unstars. A star is a tab (one list), so starring is refused once every allowed tab is
+  // taken; the server gives the paper the lowest free number.
   const handleToggleImportant = async () => {
     if (!selectedPaper?.id) return
     const nextImportant = Number(selectedPaper.important) !== 1
+    if (nextImportant && readerSlots.filter(Boolean).length >= readerSlots.length) {
+      addToast?.(readerSlots.length ? `All ${readerSlots.length} tabs are taken. Unstar or finish one first.` : 'Tabs are off (turn them on in Settings)', 'info')
+      return
+    }
     try {
       const { data } = await axios.patch(`/api/papers/${encodeURIComponent(selectedPaper.id)}`, {
         important: nextImportant,
       })
       updateSelectedPaper(() => ({ ...selectedPaper, ...data }))
-      addToast?.(nextImportant ? 'Marked as important' : 'Removed from important papers', 'success')
+      onReaderSlotsChanged?.()
+      addToast?.(nextImportant ? 'Starred, and added to your tabs' : 'Unstarred, and removed from your tabs', 'success')
     } catch (error) {
       addToast?.(error.response?.data?.error || 'Could not update important papers', 'error')
+    }
+  }
+
+  // r / Reproduce action: on sends the paper to the Notion database "Reproduction Letters" (the server
+  // reuses a row with the same arXiv ID); off only clears the flag in ReadXiv and keeps the Notion row.
+  // Not optimistic, because turning it on can fail (no token, database not shared) and the error is shown.
+  const [reproducingId, setReproducingId] = useState(null)
+  const handleToggleReproduce = async () => {
+    if (!selectedPaper?.id || reproducingId) return
+    const paper = selectedPaper
+    const reproduce = Number(paper.reproduce) !== 1
+    setReproducingId(paper.id)
+    try {
+      const { data } = await axios.post(`/api/papers/${encodeURIComponent(paper.id)}/reproduce`, { reproduce })
+      // Update by id: the selection may have moved while Notion answered.
+      setResults((prev) => prev.map((row) => (row.id === paper.id ? { ...row, ...data.paper } : row)))
+      if (!reproduce) addToast?.('Reproduce off. The Notion row is kept.', 'success')
+      else addToast?.(data.notion?.created ? 'Sent to Reproduction Letters' : 'Already in Reproduction Letters', 'success')
+    } catch (error) {
+      addToast?.(error.response?.data?.error || 'Could not reach ReadXiv to update Reproduce', 'error')
+    } finally {
+      setReproducingId(null)
     }
   }
 
@@ -510,6 +542,8 @@ export default function SearchWorkbench({
     try {
       const { data } = await axios.patch(`/api/papers/${selectedPaper.id}`, { status: newStatus })
       updateSelectedPaper(() => ({ ...selectedPaper, ...data }))
+      // Finishing unstars the paper on the server, which frees its tab.
+      if (newStatus === 'done') onReaderSlotsChanged?.()
       captureAction('paper_status_change', {
         route: 'search',
         paperId: selectedPaper.id,
@@ -566,6 +600,24 @@ export default function SearchWorkbench({
       addToast?.('Could not delete paper', 'error')
     } finally {
       setDeletingPaperId(null)
+    }
+  }
+
+  // Ctrl+N on the selected paper: pin it to reader slot N, or unpin it if it's already there.
+  // readerSlots has one entry per allowed slot (the Settings cap), so a higher N is refused.
+  const handleToggleReaderSlot = async (index) => {
+    if (!selectedPaper || !onToggleReaderSlot) return
+    if (index >= readerSlots.length) {
+      addToast?.(readerSlots.length ? `Only ${readerSlots.length} tabs (change in Settings)` : 'Tabs are off (turn them on in Settings)', 'info')
+      return
+    }
+    try {
+      const pinned = await onToggleReaderSlot(index, selectedPaper)
+      // A tab is a star: keep the row's star in step (a paper this one replaced loses its star on the server).
+      updateSelectedPaper(() => ({ ...selectedPaper, important: pinned ? 1 : 0 }))
+      addToast?.(pinned ? `Starred, in tab ${index + 1}` : `Unstarred, removed from tab ${index + 1}`, 'success')
+    } catch (error) {
+      addToast?.(error.response?.data?.error || 'Could not update reader slot', 'error')
     }
   }
 
@@ -713,6 +765,7 @@ export default function SearchWorkbench({
     publication?.publishedUrl ? { name:'Open published notes', sub:null, key:keyHint('library','notes'), onClick: handleOpenPublishedNotes } : null,
     publication?.published ? { name:'Unpublish notes', sub:null, key:null, danger:true, onClick: handleUnpublishNotes, disabled: publicationLoading } : null,
     { name: Number(selectedPaper?.important) === 1 ? 'Remove important mark' : 'Mark as important', sub:null, key:keyHint('paper','important'), onClick: handleToggleImportant },
+    { name: Number(selectedPaper?.reproduce) === 1 ? 'Stop reproducing' : 'Reproduce', sub:null, key:keyHint('library','reproduce'), onClick: handleToggleReproduce, disabled: reproducingId === selectedPaper?.id, busyLabel:'Sending to Notion…' },
     { name: paperHasTodoistTask(selectedPaper) ? 'Edit schedule' : 'Schedule', sub:null, key:keyHint('library','schedule'), onClick: () => selectedPaper && setTodoistModalPaper(selectedPaper) },
     { name: Number(selectedPaper?.offline_pinned) === 1 ? 'Remove offline copy' : 'Keep available offline', sub:null, key:keyHint('library','offline'), onClick: handleOfflineToggle },
     { name:'Assign to collection', sub:null, key:keyHint('paper','collection'), onClick: () => selectedPaper && setCollectionModalPaper(selectedPaper) },
@@ -803,6 +856,7 @@ export default function SearchWorkbench({
           setFocusPanel('actions')
         }],
         ['library', 'offline', handleOfflineToggle],
+        ['library', 'reproduce', handleToggleReproduce],
         ['library', 'edit', openMetadataEditor],
         ['library', 'metadata', () => selectedNeedsMetadata && handleFetchMetadata(selectedPaper)],
         ['library', 'delete', handleDeletePaper],
@@ -811,7 +865,14 @@ export default function SearchWorkbench({
         ['paper', 'collection', () => selectedPaper && setCollectionModalPaper(selectedPaper)],
         ['paper', 'copyLink', handleCopyLink],
       ]
-      // Shift+Delete is the only shortcut here that needs a modifier; everything else is a bare key.
+      // Ctrl+1…9: put the selected paper in that reader slot, or take it out if it's already there.
+      const slotIndex = keyIndex(event, 'library', 'slot')
+      if (slotIndex >= 0) {
+        event.preventDefault()
+        handleToggleReaderSlot(slotIndex)
+        return
+      }
+      // Shift+Delete and Ctrl+1…9 are the only shortcuts here with a modifier; everything else is a bare key.
       if ((event.ctrlKey || event.metaKey || event.altKey) && !isKey(event, 'library', 'delete')) return
       const match = actions.find(([section, id]) => isKey(event, section, id))
       if (!match) return
@@ -821,7 +882,7 @@ export default function SearchWorkbench({
 
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [actionsOpen, currentPage, fetchingMetadataId, focusPanel, query, railActions, railIndex, results.length, selectedNeedsMetadata, selectedPaper, onBack, totalPages, paperCollections])
+  }, [actionsOpen, currentPage, fetchingMetadataId, focusPanel, query, railActions, railIndex, results.length, selectedNeedsMetadata, selectedPaper, onBack, totalPages, paperCollections, readerSlots, onToggleReaderSlot, reproducingId])
 
   // ── inline style helpers ──────────────────────────────────────────────────────
   // Panel box. The panel that has keyboard focus (h/l) gets a brighter border so you can see where j/k go.

@@ -373,18 +373,20 @@ router.get('/preview', async (req, res) => {
   });
 });
 
-// Add paper from arxiv URL/ID
-router.post('/add', async (req, res) => {
-  try {
-    const { input } = req.body;
-    
-    if (!input || !input.trim()) {
-      return res.status(400).json({ error: 'Input required' });
+// Add a paper by arXiv URL or ID: inserts it right away (status 'loading'), then fetches metadata and
+// the PDF in the background, which moves it to 'queued'. A paper already in the library is returned
+// with alreadyExists: true and nothing is added. Used by POST /api/arxiv/add (app, extension) and the
+// GET /add link (Roundup). Throws errors with a .status for bad input.
+export async function addArxivPaper(input) {
+    if (!input || !String(input).trim()) {
+      throw Object.assign(new Error('Input required'), { status: 400 });
     }
+    input = String(input);
+    
     
     const arxivId = extractArxivId(input.trim());
     if (!arxivId) {
-      return res.status(400).json({ error: 'Invalid arxiv URL or ID' });
+      throw Object.assign(new Error('Invalid arxiv URL or ID'), { status: 400 });
     }
     
     const database = await getDB();
@@ -395,7 +397,7 @@ router.post('/add', async (req, res) => {
       const columns = existingResult[0].columns;
       const existing = Object.fromEntries(columns.map((col, i) => [col, existingResult[0].values[0][i]]));
       void ensureArxivPaperReady(arxivId);
-      return res.json({ ...existing, alreadyExists: true });
+      return { ...existing, alreadyExists: true };
     }
     
     const metadata = {
@@ -442,9 +444,16 @@ router.post('/add', async (req, res) => {
     // same coordinator can safely resume interrupted work on a later open/add.
     void ensureArxivPaperReady(arxivId);
 
-    res.status(202).json({ ...paper, loadingInBackground: true });
+    return { ...paper, loadingInBackground: true };
+}
+
+// Add paper from arxiv URL/ID
+router.post('/add', async (req, res) => {
+  try {
+    const paper = await addArxivPaper(req.body?.input);
+    res.status(paper.alreadyExists ? 200 : 202).json(paper);
   } catch (error) {
-    console.error('Error adding paper:', error);
+    if (!error.status) console.error('Error adding paper:', error);
     res.status(error.status || 500).json({ error: error.message });
   }
 });

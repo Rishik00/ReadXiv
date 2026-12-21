@@ -4,6 +4,7 @@ const visitButton = document.querySelector('#visit-button');
 const status = document.querySelector('#status');
 const paperTitle = document.querySelector('#paper-title');
 const paperNumber = document.querySelector('#paper-number');
+const reproduceToggle = document.querySelector('#reproduce-toggle');
 
 let activeUrl = null;
 let isAdding = false;
@@ -24,6 +25,38 @@ function setReady(tab) {
     : 'Open an arXiv abstract or PDF page first.';
   button.disabled = !id;
   if (id) button.focus();
+  if (id) loadReproduceState();
+}
+
+// Reproduce toggle: shows the paper's current state, and on change asks ReadXiv to send it to
+// Notion "Reproduction Letters" (on) or just clear the flag (off; the Notion row stays).
+async function loadReproduceState() {
+  const response = await chrome.runtime.sendMessage({ type: 'GET_REPRODUCE', url: activeUrl }).catch(() => null);
+  reproduceToggle.checked = !!response?.reproduce;
+  reproduceToggle.disabled = !response?.ok;
+}
+
+async function changeReproduce() {
+  const reproduce = reproduceToggle.checked;
+  reproduceToggle.disabled = true;
+  showStatus({ kind: 'added', message: reproduce ? 'Sending to Reproduction Letters…' : 'Turning Reproduce off…' });
+  const response = await chrome.runtime.sendMessage({ type: 'SET_REPRODUCE', url: activeUrl, reproduce })
+    .catch(() => ({ ok: false, error: 'The extension could not reach ReadXiv. Reload it and try again.' }));
+  if (response.ok) {
+    reproduceToggle.checked = response.reproduce;
+    const message = !reproduce
+      ? 'Reproduce off. The Notion row is kept.'
+      : `${response.added ? 'Added to your library and ' : ''}${response.created ? 'sent to Reproduction Letters.' : 'already in Reproduction Letters.'}`;
+    showStatus({ kind: 'added', message: message.charAt(0).toUpperCase() + message.slice(1) });
+    if (response.added) {
+      buttonLabel.textContent = 'Added';
+      button.disabled = true;
+    }
+  } else {
+    reproduceToggle.checked = !reproduce;
+    showStatus({ kind: 'error', message: response.error });
+  }
+  reproduceToggle.disabled = false;
 }
 
 async function capturePaper() {
@@ -52,6 +85,7 @@ async function capturePaper() {
 }
 
 button.addEventListener('click', capturePaper);
+reproduceToggle.addEventListener('change', changeReproduce);
 visitButton.addEventListener('click', async () => {
   if (!capturedPaperId) return;
   await chrome.tabs.create({

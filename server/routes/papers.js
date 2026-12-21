@@ -14,6 +14,7 @@ import { applyLibraryFilters, normalizeCollectionName, parseLibraryQuery } from 
 import Fuse from 'fuse.js';
 import { extractArxivId, fetchArxivMetadata } from './arxiv.js';
 import { buildPaperDigestNotes } from '../utils/noteTemplates.js';
+import { checkReproductionSetup, ensureReproductionRow, ReproduceError } from '../reproductionNotion.js';
 
 const router = express.Router();
 const upload = multer({ dest: path.join(PAPYRUS_DIR, 'tmp') });
@@ -444,16 +445,79 @@ router.get('/recents', async (req, res) => {
 router.get('/important', async (_req, res) => {
   try {
     const db = await getDB();
+    // Important papers are the tabbed ones, in tab order (1 first).
     const result = db.exec(
-      `SELECT * FROM papers
-       WHERE important = 1
-       ORDER BY COALESCE(important_at, updated_at, created_at) DESC`
+      `SELECT papers.*, reader_slots.slot AS tab FROM papers
+       JOIN reader_slots ON reader_slots.paper_id = papers.id
+       ORDER BY reader_slots.slot`
     );
     const columns = result.length > 0 ? result[0].columns : [];
     const papers = result.length > 0
       ? result[0].values.map((row) => rowToObject(row, columns))
       : [];
     return res.json(papers);
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
+});
+
+// The lowest tab number nobody holds, or null when all 9 are taken.
+function lowestFreeSlot(db) {
+  const used = new Set((db.exec('SELECT slot FROM reader_slots')[0]?.values || []).map(([slot]) => slot));
+  return [1, 2, 3, 4, 5, 6, 7, 8, 9].find((slot) => !used.has(slot)) || null;
+}
+
+// Reader slots (tabs) = important papers. Returns [{ slot, paper }] sorted by slot.
+// Static routes, so they sit before /:id like /important.
+async function listReaderSlots() {
+  const db = await getDB();
+  const result = db.exec(
+    `SELECT reader_slots.slot AS slot, papers.*
+     FROM reader_slots JOIN papers ON papers.id = reader_slots.paper_id
+     ORDER BY reader_slots.slot`
+  );
+  if (result.length === 0) return [];
+  return result[0].values.map((row) => {
+    const { slot, ...paper } = rowToObject(row, result[0].columns);
+    return { slot, paper };
+  });
+}
+
+router.get('/slots', async (_req, res) => {
+  try {
+    return res.json(await listReaderSlots());
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
+});
+
+// Toggle a paper in a slot: if the slot already holds this paper, empty it (and unstar it); otherwise
+// the paper moves into the slot and is starred, leaving any slot it was in. A paper it replaces loses
+// its star, since tabs and important papers are one list.
+router.put('/slots/:slot', async (req, res) => {
+  try {
+    const slot = Number.parseInt(req.params.slot, 10);
+    const paperId = req.body?.paperId;
+    if (!(slot >= 1 && slot <= 9)) return res.status(400).json({ error: 'Slot must be 1 to 9' });
+    if (!paperId || !(await fetchPaperById(paperId))) return res.status(404).json({ error: 'Paper not found' });
+
+    const db = await getDB();
+    const current = db.exec('SELECT paper_id FROM reader_slots WHERE slot = ?', [slot]);
+    const previousPaperId = current[0]?.values[0]?.[0] || null;
+    const alreadyHere = previousPaperId === paperId;
+    db.run('DELETE FROM reader_slots WHERE slot = ? OR paper_id = ?', [slot, paperId]);
+    if (alreadyHere) {
+      db.run("UPDATE papers SET important = 0, important_at = NULL, updated_at = datetime('now') WHERE id = ?", [paperId]);
+    } else {
+      db.run('INSERT INTO reader_slots (slot, paper_id) VALUES (?, ?)', [slot, paperId]);
+      db.run(`UPDATE papers SET important = 1, important_at = COALESCE(important_at, datetime('now')),
+              updated_at = datetime('now') WHERE id = ?`, [paperId]);
+      if (previousPaperId) {
+        db.run("UPDATE papers SET important = 0, important_at = NULL, updated_at = datetime('now') WHERE id = ?", [previousPaperId]);
+      }
+    }
+    saveDB();
+    return res.json({ pinned: !alreadyHere, slots: await listReaderSlots() });
   } catch (error) {
     return res.status(500).json({ error: error.message });
   }
@@ -495,6 +559,49 @@ router.post('/:id/offline', async (req, res) => {
 });
 
 // Get single paper
+// Reproduce toggle: setup check. Reads the "Reproduction Letters" columns from Notion and writes
+// nothing, so it shows whether the token works and the database is shared with the integration.
+router.get('/reproduce/setup', async (_req, res) => {
+  try {
+    res.json(await checkReproductionSetup());
+  } catch (error) {
+    res.status(error instanceof ReproduceError ? error.status : 500).json({ ok: false, error: error.message, code: error.code });
+  }
+});
+
+// Reproduce toggle. Body { reproduce: true|false }.
+// On: makes sure "Reproduction Letters" has a row for the paper (an existing row with the same arXiv ID
+// is reused), then stores reproduce=1 and the row's URL. If Notion fails, the toggle stays off and the
+// error says what to fix. Off: stores reproduce=0 only; the Notion row and its URL are kept.
+router.post('/:id/reproduce', async (req, res) => {
+  try {
+    const db = await getDB();
+    const result = db.exec('SELECT * FROM papers WHERE id = ?', [req.params.id]);
+    if (!result.length || !result[0].values.length) {
+      return res.status(404).json({ error: 'Paper not found. Add it to ReadXiv first.' });
+    }
+    const paper = rowToObject(result[0].values[0], result[0].columns);
+    const turnOn = req.body?.reproduce === true;
+
+    let notion = null;
+    if (turnOn) {
+      notion = await ensureReproductionRow(paper);
+      db.run("UPDATE papers SET reproduce = 1, reproduce_notion_url = ?, updated_at = datetime('now') WHERE id = ?", [notion.url, paper.id]);
+    } else {
+      db.run("UPDATE papers SET reproduce = 0, updated_at = datetime('now') WHERE id = ?", [paper.id]);
+    }
+    saveDB();
+
+    const updated = db.exec('SELECT * FROM papers WHERE id = ?', [paper.id]);
+    res.json({ paper: rowToObject(updated[0].values[0], updated[0].columns), notion });
+  } catch (error) {
+    if (error instanceof ReproduceError) {
+      return res.status(error.status).json({ error: error.message, code: error.code });
+    }
+    res.status(500).json({ error: error.message });
+  }
+});
+
 router.get('/:id', async (req, res) => {
   try {
     const db = await getDB();
@@ -764,6 +871,10 @@ router.patch('/:id', async (req, res) => {
       const nextImportant = updates.important === true || updates.important === 1 || updates.important === '1';
       updates.important = nextImportant ? 1 : 0;
       importantChanged = wasImportant !== nextImportant;
+      // Starring takes a tab number; with all 9 taken it's refused (the app's own cap is checked first).
+      if (importantChanged && nextImportant && !lowestFreeSlot(db)) {
+        return res.status(409).json({ error: 'All 9 tabs are taken. Unstar one first.' });
+      }
     }
     
     const setParts = [];
@@ -788,6 +899,12 @@ router.patch('/:id', async (req, res) => {
     values.push(req.params.id);
     
     db.run(`UPDATE papers SET ${setParts.join(', ')} WHERE id = ?`, values);
+    // Keep tabs in step with the star: starring takes the lowest free number, unstarring (or finishing
+    // the paper) frees it.
+    if (importantChanged) {
+      if (updates.important) db.run('INSERT INTO reader_slots (slot, paper_id) VALUES (?, ?)', [lowestFreeSlot(db), req.params.id]);
+      else db.run('DELETE FROM reader_slots WHERE paper_id = ?', [req.params.id]);
+    }
     saveDB();
     
     const result = db.exec('SELECT * FROM papers WHERE id = ?', [req.params.id]);

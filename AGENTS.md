@@ -25,6 +25,8 @@ $env:READXIV_USE_BUILT_CLIENT=1; npm run electron  desktop app against client/di
 cd server && npm test
 ```
 
+Unpackaged Electron sessions watch server files and reload the backend on edits.
+
 ## Current source map
 
 ```text

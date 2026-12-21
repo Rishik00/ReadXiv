@@ -130,9 +130,35 @@ in the PDF; scanned or unlinked citations retain the PDF's existing behavior.
 
 ## Todoist (optional)
 
-Open **Settings** in ReadXiv (type `settings` in the Home Find bar), use the **Todoist** section: paste your [Todoist API token](https://app.todoist.com/app/settings/integrations), choose Inbox or a project (or create **ReadXiv Todoist**), then Save. Data is stored in `~/.papyrus/config.json` on that machine.
+Open **Settings** in ReadXiv (press `s` on Home), use the **Todoist** section: paste your [Todoist API token](https://app.todoist.com/app/settings/integrations), choose Inbox or a project (or create **ReadXiv Todoist**), then Save. Data is stored in `~/.papyrus/config.json` on that machine.
 
 Optional: set `TODOIST_API_TOKEN` and `TODOIST_PROJECT_ID` on the **server process** to override the file. See **Help** in the app.
+
+## One-click add link
+
+Any page (for example Roundup) can add a paper with a plain link:
+
+```
+http://localhost:7474/add?arxiv=2301.07041
+```
+
+`arxiv` takes an ID or an arXiv link. The paper is added as Queued (title, authors and PDF load in the background); a paper already in the library is left alone. Over Tailscale, use the machine's Tailscale name instead of `localhost`.
+
+## Reproduce toggle (Notion, optional)
+
+In the **Library**, select a paper and run **Reproduce** from the actions rail (Tab), or press `r`. The browser extension popup has the same switch. It sends the paper to the Notion database "Reproduction Letters" (Name, Status = "To reproduce", arXiv ID, Paper, Authors, Code, Added). A paper already there (same arXiv ID) is not added twice. Turning it off only clears it in ReadXiv; the Notion row stays.
+
+Setup:
+
+1. The token is `NOTION_TOKEN` (or `NOTION_API_KEY`), the same one idea-cli uses. A process only sees environment variables that existed when it started, so after setting it, quit ReadXiv and open a **new** terminal before `npm run dev`.
+2. The "Reproduction Letters" database and data source IDs are built in. To use another database, set `READXIV_NOTION_REPRO_DATABASE_ID` / `READXIV_NOTION_REPRO_DATA_SOURCE_ID`, or `notionReproDatabaseId` / `notionReproDataSourceId` in `~/.papyrus/config.json`.
+3. In Notion, share the database with the integration: open it, then **••• → Connections**, and add the integration.
+
+Check the setup (reads only, writes nothing):
+
+```bash
+curl http://localhost:7474/api/papers/reproduce/setup
+```
 
 ## Local Development
 
@@ -147,6 +173,16 @@ Run web stack:
 ```bash
 npm run dev
 ```
+
+Run the desktop app with live client and server updates:
+
+```bash
+npm run electron:dev
+```
+
+The development desktop server watches backend files and reloads when they change.
+If an older app session reports that image upload is unavailable, close and restart
+ReadXiv once to load the current server and enable watching.
 
 Run CLI locally without publishing:
 

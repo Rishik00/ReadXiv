@@ -313,8 +313,8 @@ export default function Settings({ settings, setSettings, setPage, addToast }) {
             </SettingRow>
 
             <SettingRow
-              title="Reader slots"
-              description="How many papers Ctrl+1…9 can switch between in the reader: your important papers, or the collection you opened from. Done papers drop out. Fewer is calmer."
+              title="Tabs"
+              description="How many papers you can star. Each star is a tab you can jump to in the reader with g1, g2… (or Ctrl+1…). Star with *, or pick the number in the Library with Ctrl+1… Fewer is calmer."
             >
               <Select
                 value={String(settings.readerSlots ?? DEFAULT_READER_SLOTS)}

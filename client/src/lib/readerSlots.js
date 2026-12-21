@@ -1,44 +1,54 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import axios from 'axios'
 import { preloadPdfFiles } from './pdfCache'
 
 export const DEFAULT_READER_SLOTS = 3
 export const MAX_READER_SLOTS = 9
 
-const unfinished = (paper) => paper.status !== 'done'
-const importantSince = (paper) => paper.important_at || paper.updated_at || paper.created_at || ''
+// Server rows [{ slot, paper }] -> an array of `cap` entries where index i holds slot i+1's paper or null.
+// Slots above the cap are kept on the server but hidden, so lowering the cap in Settings is undoable.
+const toSlotArray = (rows, cap) => {
+  const slots = Array.from({ length: cap }, () => null)
+  for (const { slot, paper } of rows) if (slot >= 1 && slot <= cap) slots[slot - 1] = paper
+  return slots
+}
 
 /**
- * The papers behind Ctrl+1…9 in the Reader. Deliberately small: at most `cap` papers, and finishing a
- * paper frees its slot. For important papers the server unstars a paper when it's marked done, so a done
- * paper here was re-starred on purpose and keeps its slot; collection slots skip done papers.
- * Source is the collection you opened the Reader from, otherwise your important papers, oldest star first.
+ * The tabs behind Ctrl+1…9 / g1…g9, which are also your important papers: starring a paper (*) gives it
+ * the lowest free number, Ctrl+N in the Library puts it at number N, and unstarring or finishing frees it.
+ * At most `cap` tabs (Settings), deliberately small; the app refuses a star once they're full.
+ * `preload` loads the tab PDFs into memory (only worth it while the Reader is open).
+ * Returns { slots, toggleSlot(index, paper), reloadSlots() }; toggleSlot resolves to true if the paper is
+ * now in the slot. Call reloadSlots after a star changes somewhere else.
  */
-export function useReaderSlots({ active, collection, cap, refreshKey }) {
-  const [slots, setSlots] = useState([])
-  const collectionId = collection?.id || null
+export function useReaderSlots({ cap, preload, refreshKey }) {
+  const [rows, setRows] = useState([])
+  const [reloadNonce, setReloadNonce] = useState(0)
+
+  // Reload the saved slots whenever refreshKey changes (page switches, deleted papers, edits).
+  useEffect(() => {
+    let cancelled = false
+    axios.get('/api/papers/slots')
+      .then(({ data }) => { if (!cancelled) setRows(Array.isArray(data) ? data : []) })
+      .catch(() => { if (!cancelled) setRows([]) })
+    return () => { cancelled = true }
+  }, [refreshKey, reloadNonce])
+
+  const slots = useMemo(() => toSlotArray(rows, Math.max(0, cap)), [rows, cap])
+  const slotPdfKey = slots.map((paper) => paper?.id || '').join(',')
 
   useEffect(() => {
-    if (!active || cap < 1) {
-      setSlots([])
-      return undefined
-    }
-    let cancelled = false
-    const request = collectionId
-      ? axios.get('/api/papers', { params: { collectionId, pageSize: 50 } })
-          .then(({ data }) => (Array.isArray(data?.items) ? data.items : []).slice().reverse().filter(unfinished))
-      : axios.get('/api/papers/important')
-          .then(({ data }) => (Array.isArray(data) ? data : []).slice().sort((a, b) => importantSince(a).localeCompare(importantSince(b))))
-    request
-      .then((papers) => {
-        if (cancelled) return
-        const next = papers.slice(0, cap)
-        setSlots(next)
-        preloadPdfFiles(next.map((paper) => `/api/reader/${paper.id}/pdf`))
-      })
-      .catch(() => { if (!cancelled) setSlots([]) })
-    return () => { cancelled = true }
-  }, [active, cap, collectionId, refreshKey])
+    if (!preload) return
+    preloadPdfFiles(slotPdfKey.split(',').filter(Boolean).map((id) => `/api/reader/${id}/pdf`))
+  }, [preload, slotPdfKey])
 
-  return slots
+  const toggleSlot = useCallback(async (index, paper) => {
+    const { data } = await axios.put(`/api/papers/slots/${index + 1}`, { paperId: paper.id })
+    setRows(Array.isArray(data?.slots) ? data.slots : [])
+    return Boolean(data?.pinned)
+  }, [])
+
+  const reloadSlots = useCallback(() => setReloadNonce((value) => value + 1), [])
+
+  return { slots, toggleSlot, reloadSlots }
 }

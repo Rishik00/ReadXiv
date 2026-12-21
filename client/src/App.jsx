@@ -6,7 +6,6 @@
 import { Suspense, lazy, useEffect, useState, useCallback, useRef } from 'react'
 import axios from 'axios'
 import Home from './pages/Home'
-import { notificationsSupported, showNotification } from './lib/notifications'
 import { isKey, isTypingTarget } from './lib/keymap'
 import { IS_IPAD } from './lib/device'
 import IpadNav from './components/IpadNav'
@@ -117,18 +116,15 @@ function App() {
   const [searchFocusNonce, setSearchFocusNonce] = useState(0)
   const [searchLaunchId, setSearchLaunchId] = useState(0)
   const [collectionFilter, setCollectionFilter] = useState(null)
-  // The collection the Reader was opened from (its slots come from there), or null for important papers.
-  const [readerSlotCollection, setReaderSlotCollection] = useState(null)
   const [addToCollection, setAddToCollection] = useState(null)
   const [focusLibrarySearchOnMount, setFocusLibrarySearchOnMount] = useState(true)
   const [readerInitialTab, setReaderInitialTab] = useState('edit')
   const [toasts, setToasts] = useState([])
   const pageRef = useRef(page)
   // Back stack for Esc / browser Back: one entry per page you left, oldest first.
-  // Each entry is { page, paper, slotCollection }; paper and slotCollection are only set for reader entries.
+  // Each entry is { page, paper }; paper is only set for reader entries.
   const backStackRef = useRef([])
   const selectedPaperRef = useRef(null)
-  const readerSlotCollectionRef = useRef(null)
 
   // Question: I feel uncomfortable having all of this here. Is there a better way of doing this? 
   const [externalTabs, setExternalTabs] = useState([])
@@ -188,7 +184,10 @@ function App() {
         defaultPdfZoom,
         defaultReaderView,
         notesFontFamily,
-        readerSlots: clampReaderSlots(currentSettings.readerSlots),
+        // 2026-11-21: important papers and tabs became one list and the library's 9 oldest stars got
+        // tabs 1–9, so the tab cap is raised to 9 once (it can be lowered again in Settings).
+        readerSlots: currentSettings.importantTabsMerged ? clampReaderSlots(currentSettings.readerSlots) : MAX_READER_SLOTS,
+        importantTabsMerged: true,
       }
     } catch {
       return {
@@ -211,9 +210,6 @@ function App() {
   useEffect(() => {
     selectedPaperRef.current = selectedPaper
   }, [selectedPaper])
-  useEffect(() => {
-    readerSlotCollectionRef.current = readerSlotCollection
-  }, [readerSlotCollection])
 
   // Record the page we're leaving before going to targetPage, so Back can return to it.
   // Home is the root and clears the stack. Going to a page that's already in the stack trims the
@@ -234,7 +230,6 @@ function App() {
       {
         page: current,
         paper: current === 'reader' ? selectedPaperRef.current : null,
-        slotCollection: current === 'reader' ? readerSlotCollectionRef.current : null,
       },
     ]
   }, [])
@@ -264,46 +259,6 @@ function App() {
     document.documentElement.setAttribute('data-font', settings.fontFamily || DEFAULT_FONT)
     document.documentElement.setAttribute('data-notes-font', settings.notesFontFamily || 'current')
   }, [settings])
-
-  useEffect(() => {
-    if (!notificationsSupported()) return undefined
-    const storageKey = 'readxiv-last-reading-reminder'
-    const checkReminders = async () => {
-      try {
-        const { data } = await axios.get('/api/papers')
-        const papers = Array.isArray(data) ? data : data?.items || []
-        if (!papers.length) return
-        const today = new Date().toISOString().slice(0, 10)
-        const committed = papers
-          .filter((paper) => paper.scheduled_date === today)
-          .sort((a, b) => String(b.last_accessed_at || '').localeCompare(String(a.last_accessed_at || '')))[0]
-        const ambient = papers
-          .filter((paper) => paper.status === 'reading' || Number(paper.current_page) > 1)
-          .sort((a, b) => String(b.last_accessed_at || '').localeCompare(String(a.last_accessed_at || '')))[0]
-        const candidate = committed || ambient
-        if (!candidate) return
-        const last = Number(localStorage.getItem(storageKey) || 0)
-        const interval = committed ? 90 * 60 * 1000 : 5 * 60 * 60 * 1000
-        if (!last) {
-          localStorage.setItem(storageKey, String(Date.now()))
-          return
-        }
-        if (Date.now() - last < interval) return
-        const page = Number(candidate.current_page) > 1 ? ` at page ${candidate.current_page}` : ''
-        showNotification(
-          committed ? 'You left this for today' : 'Your reading is still here',
-          `${candidate.title || candidate.id}${page}`,
-          { paperId: candidate.id, page: Number(candidate.current_page) || 1 }
-        )
-        localStorage.setItem(storageKey, String(Date.now()))
-      } catch {
-        // Reminders are best-effort and should never interrupt reading.
-      }
-    }
-    checkReminders()
-    const timer = setInterval(checkReminders, 60 * 1000)
-    return () => clearInterval(timer)
-  }, [])
 
   // Never lose unsaved notes or reading position: send them when the page is hidden or unloading
   // (reload, browser tab close, iPad app switch), and when Electron is about to close the window.
@@ -428,24 +383,21 @@ function App() {
           initialTab,
         })
         // A slot switch (reader -> reader) keeps the back stack as it is.
-        if (pageRef.current && pageRef.current !== 'reader') {
-          rememberWhereWeAre('reader')
-          setReaderSlotCollection(pageRef.current === 'search' ? collectionFilter : null)
-        }
+        if (pageRef.current && pageRef.current !== 'reader') rememberWhereWeAre('reader')
         setSelectedPaper(paper)
         setReaderInitialTab(initialTab)
         setPage('reader')
       })
     },
-    [collectionFilter, rememberWhereWeAre, runWithViewTransition]
+    [rememberWhereWeAre, runWithViewTransition]
   )
 
-  const readerSlots = useReaderSlots({
-    active: page === 'reader',
-    collection: readerSlotCollection,
+  // Ctrl+1…9 slots, pinned by hand in the Library and used in the Reader. Reloaded on every page switch
+  // so a deleted paper's slot disappears; PDFs are preloaded only while the Reader is open.
+  const { slots: readerSlots, toggleSlot: toggleReaderSlot, reloadSlots: reloadReaderSlots } = useReaderSlots({
     cap: settings.readerSlots ?? DEFAULT_READER_SLOTS,
-    // Refetch when the open paper changes or is starred / finished, since that changes who holds a slot.
-    refreshKey: `${selectedPaper?.id}:${selectedPaper?.status}:${selectedPaper?.important}`,
+    preload: page === 'reader',
+    refreshKey: page,
   })
 
   // One step back: pop the last page off the back stack, or go Home when it's empty.
@@ -459,7 +411,6 @@ function App() {
       showPage('home')
     } else if (entry.page === 'reader' && entry.paper) {
       runWithViewTransition(() => {
-        setReaderSlotCollection(entry.slotCollection || null)
         setSelectedPaper(entry.paper)
         setPage('reader')
       })
@@ -526,19 +477,6 @@ function App() {
     },
     [addToast, openPaper]
   )
-
-  useEffect(() => {
-    const openFromNotification = (payload = {}) => {
-      if (payload.paperId) openPaperById(payload.paperId, { page: payload.page })
-    }
-    const unsubscribeElectron = window.electron?.onNotificationActivated?.(openFromNotification)
-    const onBrowserNotification = (event) => openFromNotification(event.detail)
-    window.addEventListener('readxiv-notification-activated', onBrowserNotification)
-    return () => {
-      unsubscribeElectron?.()
-      window.removeEventListener('readxiv-notification-activated', onBrowserNotification)
-    }
-  }, [openPaperById])
 
   useEffect(() => {
     let cancelled = false
@@ -702,6 +640,7 @@ function App() {
           onBack={navigateBack}
           onHome={() => navigateTo('home')}
           onLibrary={() => navigateTo('search')}
+          onSettings={() => navigateTo('settings')}
         />
       )}
       {/* Toasts sit above every other layer (dialogs, Home's import panel), so feedback is never hidden.
@@ -813,6 +752,9 @@ function App() {
                 onWorkspaceStateChange={setSearchWorkspaceState}
                 collectionFilter={collectionFilter}
                 onClearCollectionFilter={() => setCollectionFilter(null)}
+                readerSlots={readerSlots}
+                onToggleReaderSlot={toggleReaderSlot}
+                onReaderSlotsChanged={reloadReaderSlots}
               />
             </Suspense>
           )}
@@ -838,8 +780,8 @@ function App() {
                 onHome={() => navigateTo('home')}
                 onLibrary={() => navigateTo('search')}
                 slots={readerSlots}
-                slotSourceName={readerSlotCollection?.name || 'Important'}
                 onOpenSlot={openPaper}
+                onSlotsChanged={reloadReaderSlots}
               />
             </Suspense>
           )}

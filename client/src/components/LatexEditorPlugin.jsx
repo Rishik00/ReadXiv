@@ -26,6 +26,7 @@ import {
   addToMarkdownExtension$,
   realmPlugin,
   activeEditor$,
+  ButtonWithTooltip,
   useCellValue,
 } from '@mdxeditor/editor';
 import { math } from 'micromark-extension-math';
@@ -182,12 +183,13 @@ function $isLatexNode(node) {
 // Markdown delimiters. Both forms export through the same math visitors.
 export function InsertEquation({ display = false }) {
   const editor = useCellValue(activeEditor$);
-  return <button type="button" className="notes-equation-button"
+  const label = display ? 'Insert display equation' : 'Insert inline equation';
+  return <ButtonWithTooltip className="notes-equation-button" aria-label={label}
     onMouseDown={(event) => event.preventDefault()}
     onClick={() => editor?.update(() => $insertNodes([$createLatexNode('', display)]))}
-    title={display ? 'Insert display equation' : 'Insert inline equation'}>
-    {display ? 'Display equation' : 'Inline equation'}
-  </button>;
+    title={label}>
+    <span aria-hidden="true">{display ? '$$' : '$'}</span>
+  </ButtonWithTooltip>;
 }
 
 function LiveLatexTransform() {

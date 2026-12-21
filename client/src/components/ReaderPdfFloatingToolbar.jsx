@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { IS_IPAD } from '../lib/device';
 import { keyLabel } from '../lib/keymap';
 
 const dropdownPanelClass =
@@ -37,8 +36,43 @@ function flattenOutline(items, depth = 0) {
   ]);
 }
 
+// Where the bottom bars (toolbar, tabs) sit: centred under the PDF panel when it's open, otherwise
+// centred in the window. Both bars are portalled to <body> (so menus aren't clipped by the panel),
+// so the position is measured from the panel and kept up to date as the split is dragged or resized.
+function useCentredOver(anchorRef) {
+  const [frame, setFrame] = useState(null);
+  useLayoutEffect(() => {
+    const anchor = anchorRef?.current;
+    const measure = () => {
+      const box = anchor?.getBoundingClientRect();
+      setFrame(box && box.width > 0
+        ? { centre: box.left + box.width / 2, width: box.width }
+        : { centre: window.innerWidth / 2, width: window.innerWidth });
+    };
+    measure();
+    const observer = anchor ? new ResizeObserver(measure) : null;
+    observer?.observe(anchor);
+    window.addEventListener('resize', measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [anchorRef]);
+  if (!frame) return { visibility: 'hidden' };
+  return { left: frame.centre, width: 'max-content', maxWidth: `calc(${frame.width}px - 2rem)` };
+}
+
+function BottomBarHost({ anchorRef, children }) {
+  const style = useCentredOver(anchorRef);
+  return createPortal(
+    <div className="reader-bottom-bar-host pointer-events-none fixed bottom-10 z-[100]" style={style}>{children}</div>,
+    document.body
+  );
+}
+
 /**
- * Bottom-left PDF toolbar. t (reader) opens page jump; h hides the toolbar (see lib/keymap.js).
+ * Bottom PDF toolbar, centred under the PDF. h shows/hides it (it slides in each time it appears);
+ * t opens page jump (see lib/keymap.js).
  */
 const STATUS_OPTIONS = [
   { id: 'queued', label: 'Queued' },
@@ -67,14 +101,8 @@ export default function ReaderPdfFloatingToolbar({
   onChangeNoteTemplate,
   status = 'queued',
   onChangeStatus,
-  slots = [],
-  slotSourceName,
-  currentPaperId,
-  onOpenSlot,
   nav = null,
 }) {
-  const [stripOpen, setStripOpen] = useState(true);
-  const [mouseActive, setMouseActive] = useState(true);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const [statusMenuOpen, setStatusMenuOpen] = useState(false);
   const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
@@ -82,7 +110,6 @@ export default function ReaderPdfFloatingToolbar({
   const [pageInput, setPageInput] = useState('');
   const barRef = useRef(null);
   const pageInputRef = useRef(null);
-  const idleTimerRef = useRef(null);
 
   const toolbarMetrics = useSyncExternalStore(metricsStore.subscribe, metricsStore.get) || {};
   const docReady = toolbarMetrics?.docReady;
@@ -98,32 +125,6 @@ export default function ReaderPdfFloatingToolbar({
     },
     [pdfViewerRef]
   );
-
-  useEffect(() => {
-    const resetIdleTimer = () => {
-      setMouseActive(true);
-      if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
-      idleTimerRef.current = setTimeout(() => {
-        setMouseActive(false);
-      }, 1800);
-    };
-
-    resetIdleTimer();
-    window.addEventListener('mousemove', resetIdleTimer, { passive: true });
-    window.addEventListener('mousedown', resetIdleTimer, { passive: true });
-    window.addEventListener('wheel', resetIdleTimer, { passive: true });
-    window.addEventListener('keydown', resetIdleTimer);
-    // iPad: a finger touch wakes the toolbar the way a mouse move does on desktop.
-    if (IS_IPAD) window.addEventListener('touchstart', resetIdleTimer, { passive: true });
-    return () => {
-      window.removeEventListener('touchstart', resetIdleTimer);
-      if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
-      window.removeEventListener('mousemove', resetIdleTimer);
-      window.removeEventListener('mousedown', resetIdleTimer);
-      window.removeEventListener('wheel', resetIdleTimer);
-      window.removeEventListener('keydown', resetIdleTimer);
-    };
-  }, []);
 
   useEffect(() => {
     if (!viewMenuOpen && !outlineOpen && !statusMenuOpen && !templateMenuOpen) return;
@@ -198,35 +199,8 @@ export default function ReaderPdfFloatingToolbar({
     'flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-border bg-background text-foreground transition-colors hover:bg-border disabled:opacity-40';
 
   const bar = (
-    <div
-      ref={barRef}
-      className={`reader-pdf-toolbar-m8 pointer-events-auto flex items-center gap-1.5 ${stripOpen ? 'reader-pdf-toolbar-m8-expanded' : ''} ${!stripOpen && !mouseActive ? 'reader-pdf-toolbar-m8-idle' : ''}`}
-      onMouseEnter={() => setMouseActive(true)}
-    >
-      <button
-        type="button"
-        className="reader-pdf-toolbar-m8-toggle flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-foreground shadow-[0_3px_10px_rgba(0,0,0,0.45)] transition-colors hover:bg-surface/90"
-        title={stripOpen ? 'Collapse toolbar' : 'Expand toolbar'}
-        aria-expanded={stripOpen}
-        onClick={() => setStripOpen((v) => !v)}
-      >
-        <svg
-          width="16"
-          height="16"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          className="transition-transform duration-300"
-          style={{ transform: stripOpen ? 'rotate(180deg)' : 'none' }}
-        >
-          <polyline points="9 18 15 12 9 6" />
-        </svg>
-      </button>
-
-      <div className="reader-pdf-toolbar-m8-panel flex max-w-[min(100vw-4rem,52rem)] flex-wrap items-center gap-1 rounded-[18px] border border-border bg-surface px-1.5 py-1.5 shadow-[0_3px_14px_rgba(0,0,0,0.45)]">
+    <div ref={barRef} className="reader-bottom-bar pointer-events-auto">
+      <div className="reader-toolbar-panel flex max-w-full flex-wrap items-center gap-1 rounded-[18px] border border-border bg-surface px-1.5 py-1.5 shadow-[0_3px_14px_rgba(0,0,0,0.45)]">
         {nav && (
           <>
             <nav className="flex items-center rounded-[14px] border border-border bg-background p-0.5" aria-label="Navigation">
@@ -236,25 +210,8 @@ export default function ReaderPdfFloatingToolbar({
               </button>
               <button type="button" className="reader-toolbar-nav-btn" onClick={nav.onHome}>Home</button>
               <button type="button" className="reader-toolbar-nav-btn" onClick={nav.onLibrary}>Library</button>
-            </nav>
-            <div className="h-4 w-px shrink-0 bg-border" aria-hidden />
-          </>
-        )}
-        {slots.length > 0 && (
-          <>
-            <nav className="flex items-center rounded-[14px] border border-border bg-background p-0.5" aria-label={`Reader slots: ${slotSourceName}`}>
-              {slots.map((slot, index) => (
-                <button
-                  key={slot.id}
-                  type="button"
-                  className="reader-slot"
-                  aria-current={slot.id === currentPaperId}
-                  title={`Ctrl+${index + 1} · ${slot.title || slot.id}${slotSourceName ? ` (${slotSourceName})` : ''}`}
-                  onClick={() => slot.id !== currentPaperId && onOpenSlot?.(slot)}
-                >
-                  {index + 1}
-                </button>
-              ))}
+              {/* iPad has no g key: this opens the same tab bar. */}
+              {nav.onTabs && <button type="button" className="reader-toolbar-nav-btn" onClick={nav.onTabs}>Tabs</button>}
             </nav>
             <div className="h-4 w-px shrink-0 bg-border" aria-hidden />
           </>
@@ -562,8 +519,34 @@ export default function ReaderPdfFloatingToolbar({
     </div>
   );
 
-  return createPortal(
-    <div className="pointer-events-none fixed bottom-10 left-5 z-[100] max-w-[calc(100vw-2.5rem)]">{bar}</div>,
-    document.body
+  return <BottomBarHost anchorRef={pdfPanelRef}>{bar}</BottomBarHost>;
+}
+
+/**
+ * Chrome-style tab bar for the reader slots, shown in the toolbar's spot while you hold the g menu open
+ * (g, then 1-9 or a click; Esc or g closes it). Each tab shows its number and the paper title.
+ */
+export function ReaderTabBar({ slots = [], currentPaperId, onOpenSlot, pdfPanelRef }) {
+  const filled = slots.map((paper, index) => paper && { paper, number: index + 1 }).filter(Boolean);
+  return (
+    <BottomBarHost anchorRef={pdfPanelRef}>
+      <nav className="reader-bottom-bar reader-tab-bar pointer-events-auto" aria-label="Tabs">
+        {filled.length ? filled.map(({ paper, number }) => (
+          <button
+            key={paper.id}
+            type="button"
+            className="reader-tab"
+            aria-current={paper.id === currentPaperId}
+            title={paper.title || paper.id}
+            onClick={() => onOpenSlot?.(paper)}
+          >
+            <kbd>{number}</kbd>
+            <span className="reader-tab-title">{paper.title || paper.id}</span>
+          </button>
+        )) : (
+          <span className="reader-tab-empty">No tabs yet. In Library, select a paper and press Ctrl+1 to Ctrl+9.</span>
+        )}
+      </nav>
+    </BottomBarHost>
   );
 }

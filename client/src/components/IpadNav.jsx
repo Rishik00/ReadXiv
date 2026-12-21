@@ -1,7 +1,7 @@
 // Touch navigation for iPad only. On desktop the same moves are keyboard
 // shortcuts (Esc = back, l = Library); without a keyboard there was no way out
 // of the Reader. App.jsx renders this only when IS_IPAD is true.
-export default function IpadNav({ page, onBack, onHome, onLibrary }) {
+export default function IpadNav({ page, onBack, onHome, onLibrary, onSettings }) {
   const isHome = page === 'home'
   return (
     <nav className="ipad-nav" aria-label="Navigation">
@@ -19,6 +19,12 @@ export default function IpadNav({ page, onBack, onHome, onLibrary }) {
       {page !== 'search' && (
         <button type="button" className="ipad-nav-btn" onClick={onLibrary} aria-label="Library">
           <span>Library</span>
+        </button>
+      )}
+      {/* Settings is the s key on Home; this is its touch path. */}
+      {isHome && onSettings && (
+        <button type="button" className="ipad-nav-btn" onClick={onSettings} aria-label="Settings">
+          <span>Settings</span>
         </button>
       )}
     </nav>

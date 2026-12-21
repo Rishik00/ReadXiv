@@ -183,6 +183,14 @@ export async function initDB() {
     PRIMARY KEY (paper_id, page)
   )`);
 
+  // Reader slots / tabs (Ctrl+1…9, g1…g9): which paper holds which number. One paper per slot and one
+  // slot per paper; deleting the paper frees its slot. Since 2026-11-21 these ARE the important papers
+  // (see syncImportantWithSlots below).
+  db.run(`CREATE TABLE IF NOT EXISTS reader_slots (
+    slot INTEGER PRIMARY KEY CHECK (slot BETWEEN 1 AND 9),
+    paper_id TEXT NOT NULL UNIQUE REFERENCES papers(id) ON DELETE CASCADE
+  )`);
+
   // Lightweight migration for existing DBs that were created before
   // `last_accessed_at` existed.
   const tableInfo = db.exec("PRAGMA table_info(papers)");
@@ -241,6 +249,15 @@ export async function initDB() {
   if (!papersCols.includes('offline_pinned')) {
     db.run('ALTER TABLE papers ADD COLUMN offline_pinned INTEGER DEFAULT 0');
   }
+  // Migration: Reproduce toggle. `reproduce` is the toggle (0/1); `reproduce_notion_url` is the
+  // "Reproduction Letters" row it created. Both only add columns, so existing rows keep their data
+  // and read as toggle off. Turning the toggle off keeps the URL, because the Notion row stays.
+  if (!papersCols.includes('reproduce')) {
+    db.run('ALTER TABLE papers ADD COLUMN reproduce INTEGER DEFAULT 0');
+  }
+  if (!papersCols.includes('reproduce_notion_url')) {
+    db.run('ALTER TABLE papers ADD COLUMN reproduce_notion_url TEXT');
+  }
 
   const papersColsFinal = db.exec('PRAGMA table_info(papers)');
   const colNames =
@@ -267,11 +284,35 @@ export async function initDB() {
 
   db.run('DROP TABLE IF EXISTS reading_queue');
 
+  syncImportantWithSlots(db);
+
   // Save database
   saveDB();
 
   console.log(`📦 Database initialized at ${DB_PATH}`);
   return db;
+}
+
+// Important papers and tabs are one list: every important paper holds a tab number 1–9 and every tab
+// is important. Runs on start so older libraries line up: tabbed papers become important, and stars
+// without a number get the lowest free numbers, oldest star first. Stars that don't fit in 9 are cleared.
+export function syncImportantWithSlots(db) {
+  db.run(`UPDATE papers SET important = 1, important_at = COALESCE(important_at, datetime('now'))
+          WHERE id IN (SELECT paper_id FROM reader_slots) AND COALESCE(important, 0) != 1`);
+  const used = new Set((db.exec('SELECT slot FROM reader_slots')[0]?.values || []).map(([slot]) => slot));
+  const unslotted = db.exec(`SELECT id FROM papers
+    WHERE important = 1 AND id NOT IN (SELECT paper_id FROM reader_slots)
+    ORDER BY COALESCE(important_at, updated_at, created_at)`)[0]?.values || [];
+  for (const [paperId] of unslotted) {
+    const free = [1, 2, 3, 4, 5, 6, 7, 8, 9].find((slot) => !used.has(slot));
+    if (free) {
+      db.run('INSERT INTO reader_slots (slot, paper_id) VALUES (?, ?)', [free, paperId]);
+      used.add(free);
+    } else {
+      db.run('UPDATE papers SET important = 0, important_at = NULL WHERE id = ?', [paperId]);
+      console.log(`Unstarred ${paperId}: all 9 tabs are taken`);
+    }
+  }
 }
 
 function isProcessAlive(pid) {

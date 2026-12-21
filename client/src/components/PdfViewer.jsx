@@ -22,6 +22,17 @@ import { paperMemory, rememberLayout, rememberPaper } from '../lib/readerSession
 import { getSharedPdfWorker } from '../lib/pdfWorker';
 import { IS_IPAD } from '../lib/device';
 import { isCitationLink, readPdfCitation } from '../lib/pdfReferences';
+import { isKey } from '../lib/keymap';
+import {
+  collectWords,
+  firstVisibleWord,
+  lineEdgeWord,
+  rangeFor,
+  relocateWord,
+  sameSignature,
+  textLayerSignature,
+  wordOnNearbyLine,
+} from '../lib/pdfTextCursor';
 
 // Question: whats a good way to do private global variables in JS? I dont want globale variables to be accessible via the app.
 const SCALE_MIN = 0.5;
@@ -107,10 +118,13 @@ const PdfViewer = forwardRef(function PdfViewer(
   const [figureSelection, setFigureSelection] = useState(null);
   const figureDragRef = useRef(null);
   const [figureBusy, setFigureBusy] = useState(false);
-  const [figureError, setFigureError] = useState('');
   const [pendingHighlight, setPendingHighlight] = useState(null);
   // The saved highlight you clicked, with where to show its menu: { highlight, x, y, busy, error }.
   const [activeHighlight, setActiveHighlight] = useState(null);
+  // Keyboard highlighting (v): null when off, otherwise { selecting } (true once v dropped the start).
+  // The cursor itself lives in a ref: { words, signature, focus, anchor, goalX } (indexes into words).
+  const [textCursor, setTextCursor] = useState(null);
+  const textCursorRef = useRef(null);
 
   const pdfUrl = useMemo(() => (paperId ? `/api/reader/${paperId}/pdf` : null), [paperId]);
 
@@ -694,8 +708,13 @@ const PdfViewer = forwardRef(function PdfViewer(
         if (rect.width < 2 || rect.height < 2) continue;
         const centerX = rect.left + rect.width / 2;
         const centerY = rect.top + rect.height / 2;
-        const pageEl = document.elementFromPoint(centerX, centerY)?.closest?.('.page[data-page-number]');
-        if (!pageEl || !containerRef.current?.contains(pageEl)) continue;
+        // Find the page by position, not elementFromPoint: parts of a long (keyboard) selection can be
+        // scrolled off screen, and overlays like the key bar can sit on top of the text.
+        const pageEl = Array.from(containerRef.current?.querySelectorAll('.page[data-page-number]') || []).find((candidate) => {
+          const box = candidate.getBoundingClientRect();
+          return centerX >= box.left && centerX <= box.right && centerY >= box.top && centerY <= box.bottom;
+        });
+        if (!pageEl) continue;
         const pageNumber = Number(pageEl.dataset.pageNumber);
         const pageBox = pageEl.getBoundingClientRect();
         const clippedLeft = clamp(rect.left, pageBox.left, pageBox.right);
@@ -727,10 +746,10 @@ const PdfViewer = forwardRef(function PdfViewer(
     };
   }
 
-  // Save the pending highlight (one record per page it spans). On failure the popup stays open with an
-  // error so nothing is silently lost; pages that did save are removed from it so Save again won't
-  // create duplicates.
-  async function savePendingHighlight({ insertQuote = false } = {}) {
+  // Save the pending highlight (one record per page it spans), then add it to the notes as a quote.
+  // On failure the popup stays open with an error so nothing is silently lost; pages that did save are
+  // removed from it so Save again won't create duplicates.
+  async function savePendingHighlight() {
     if (!pendingHighlight || !paperId) return;
     const created = [];
     try {
@@ -745,14 +764,13 @@ const PdfViewer = forwardRef(function PdfViewer(
         created.push(data);
       }
       setHighlights((prev) => [...prev, ...created]);
-      if (insertQuote) {
-        onInsertQuote?.({ text: pendingHighlight.text, page: pendingHighlight.groups[0]?.pageNumber });
-      }
+      onInsertQuote?.({ text: pendingHighlight.text, page: pendingHighlight.groups[0]?.pageNumber, note: pendingHighlight.note });
       captureAction('pdf_highlight_create', {
         route: 'reader',
         paperId,
         pages: pendingHighlight.groups.length,
-        quoteInserted: insertQuote,
+        quoteInserted: true,
+        fromKeyboard: Boolean(pendingHighlight.fromKeyboard),
       });
       setPendingHighlight(null);
       window.getSelection()?.removeAllRanges();
@@ -846,10 +864,132 @@ const PdfViewer = forwardRef(function PdfViewer(
     }
   }
 
+  // ── Keyboard highlighting ────────────────────────────────────────────────────────────────────────
+  // v starts a cursor on the first word you can see. h/l and j/k move it by word and line; v drops the
+  // start of the selection, so later moves grow it; Enter opens the usual highlight popup for it.
+  // The selection is a real browser selection on the text layer, so the popup, Ctrl+C and the saved
+  // highlight boxes all work exactly as they do for a mouse selection.
+  function startTextCursor() {
+    const viewer = viewerRef.current;
+    const container = containerRef.current;
+    if (!viewer || !container) return;
+    const words = collectWords(viewer);
+    if (!words.length) {
+      onNotify?.('No selectable text here (scanned page?)', 'info');
+      return;
+    }
+    setPendingHighlight(null);
+    setActiveHighlight(null);
+    setFigureMode(false);
+    setFigureSelection(null);
+    const focus = firstVisibleWord(words, container);
+    textCursorRef.current = { words, signature: textLayerSignature(viewer), focus, anchor: null, goalX: null };
+    showTextCursor();
+    setTextCursor({ selecting: false });
+  }
+
+  function stopTextCursor() {
+    textCursorRef.current = null;
+    setTextCursor(null);
+    window.getSelection()?.removeAllRanges();
+  }
+
+  // Scrolling renders new pages and zooming re-renders old ones; rebuild the word list when the text
+  // layers changed and put the cursor (and the selection start) back on the same words.
+  function refreshTextCursorWords() {
+    const cursor = textCursorRef.current;
+    const signature = textLayerSignature(viewerRef.current);
+    if (sameSignature(signature, cursor.signature)) return;
+    const focusWord = cursor.words[cursor.focus];
+    const anchorWord = cursor.anchor == null ? null : cursor.words[cursor.anchor];
+    const words = collectWords(viewerRef.current);
+    if (!words.length) return;
+    const focus = relocateWord(words, focusWord);
+    const anchor = anchorWord ? relocateWord(words, anchorWord) : -1;
+    Object.assign(cursor, {
+      words,
+      signature,
+      focus: focus >= 0 ? focus : firstVisibleWord(words, containerRef.current),
+      anchor: anchorWord && anchor >= 0 ? anchor : null,
+    });
+  }
+
+  // Select the cursor word (or anchor -> cursor) and keep the cursor word in view, clear of the key bar.
+  function showTextCursor() {
+    const cursor = textCursorRef.current;
+    const focusWord = cursor.words[cursor.focus];
+    const anchorWord = cursor.anchor == null ? focusWord : cursor.words[cursor.anchor];
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(rangeFor(anchorWord, focusWord));
+    const container = containerRef.current;
+    const box = container.getBoundingClientRect();
+    const wordBox = rangeFor(focusWord).getBoundingClientRect();
+    const topMargin = 48;
+    const bottomMargin = 96;
+    if (wordBox.top < box.top + topMargin) container.scrollTop -= box.top + topMargin - wordBox.top;
+    else if (wordBox.bottom > box.bottom - bottomMargin) container.scrollTop += wordBox.bottom - (box.bottom - bottomMargin);
+  }
+
+  // Enter: hand the selection to the normal highlight popup, placed under the end of the selection.
+  function highlightTextCursorSelection() {
+    const selection = window.getSelection();
+    const rects = selection?.rangeCount ? selection.getRangeAt(0).getClientRects() : [];
+    const last = rects[rects.length - 1];
+    const pending = last ? buildPendingHighlight(selection, { clientX: last.left, clientY: last.bottom + 8 }) : null;
+    textCursorRef.current = null;
+    setTextCursor(null);
+    if (pending) setPendingHighlight({ ...pending, fromKeyboard: true });
+    else window.getSelection()?.removeAllRanges();
+  }
+
+  // While the cursor is on, its keys win over every other Reader shortcut (capture phase), and other bare
+  // keys are swallowed so a stray s or * doesn't change the paper mid-selection. Ctrl/Alt combos (Ctrl+C
+  // to copy, Ctrl+1..9 slots) pass through.
+  useEffect(() => {
+    if (!textCursor) return undefined;
+    const onKeyDown = (event) => {
+      const cursor = textCursorRef.current;
+      if (!cursor || event.ctrlKey || event.metaKey || event.altKey) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (isKey(event, 'textCursor', 'cancel')) { stopTextCursor(); return; }
+      if (isKey(event, 'textCursor', 'highlight')) { highlightTextCursorSelection(); return; }
+      if (isKey(event, 'textCursor', 'anchor')) {
+        cursor.anchor = cursor.anchor == null ? cursor.focus : null;
+        showTextCursor();
+        setTextCursor({ selecting: cursor.anchor != null });
+        return;
+      }
+      const backwards = ['h', 'k', 'ArrowLeft', 'ArrowUp', '0'].includes(event.key);
+      const moves = [
+        ['word', () => {
+          cursor.goalX = null;
+          return Math.max(0, Math.min(cursor.focus + (backwards ? -1 : 1), cursor.words.length - 1));
+        }],
+        ['line', () => {
+          if (cursor.goalX == null) cursor.goalX = cursor.words[cursor.focus].left;
+          return wordOnNearbyLine(cursor.words, cursor.focus, backwards ? -1 : 1, cursor.goalX);
+        }],
+        ['lineEdge', () => {
+          cursor.goalX = null;
+          return lineEdgeWord(cursor.words, cursor.focus, backwards ? -1 : 1);
+        }],
+      ];
+      const move = moves.find(([id]) => isKey(event, 'textCursor', id));
+      if (!move) return;
+      refreshTextCursorWords();
+      cursor.focus = move[1]();
+      showTextCursor();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [textCursor]);
+
   function quoteActiveHighlight() {
     const highlight = activeHighlight?.highlight;
     if (!highlight) return;
-    onInsertQuote?.({ text: highlight.text, page: Number(highlight.page) });
+    onInsertQuote?.({ text: highlight.text, page: Number(highlight.page), note: highlight.note, reveal: true });
     setActiveHighlight(null);
   }
 
@@ -886,11 +1026,11 @@ const PdfViewer = forwardRef(function PdfViewer(
     const pageElement = event.target.closest?.('.page');
     if (!pageElement) return;
     event.preventDefault();
+    window.getSelection()?.removeAllRanges();
     const box = pageElement.getBoundingClientRect();
     const selection = { page: Number(pageElement.dataset.pageNumber), startX: clamp((event.clientX - box.left) / box.width, 0, 1), startY: clamp((event.clientY - box.top) / box.height, 0, 1), x: 0, y: 0, width: 0, height: 0 };
     figureDragRef.current = selection;
     setFigureSelection(selection);
-    setFigureError('');
     event.currentTarget.setPointerCapture(event.pointerId);
   }
 
@@ -907,25 +1047,28 @@ const PdfViewer = forwardRef(function PdfViewer(
     setFigureSelection(next);
   }
 
+  // Letting go of the drag adds the figure straight away (no confirm step: if you don't like it, delete
+  // it from your notes). A tiny drag is treated as a stray click and ignored.
   function finishFigureSelection(event) {
     if (!figureDragRef.current) return;
     moveFigureSelection(event);
     const selection = figureDragRef.current;
     const pageElement = viewerRef.current?.querySelector(`.page[data-page-number="${selection.page}"]`);
     const box = pageElement?.getBoundingClientRect();
-    if (!box || selection.width * box.width < 12 || selection.height * box.height < 12) {
-      setFigureSelection(null);
-      setFigureError('Drag a larger rectangle around the figure.');
-    }
     figureDragRef.current = null;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+    if (!box || selection.width * box.width < 12 || selection.height * box.height < 12) {
+      setFigureSelection(null);
+      return;
+    }
+    insertSelectedFigure(selection);
   }
 
-  async function insertSelectedFigure() {
-    if (!figureSelection?.width || figureBusy) return;
-    const selected = figureSelection;
+  // Crop the selected rectangle from the page, upload it, and put it in the notes. Errors show as a toast
+  // and leave figure mode on, so you can drag again.
+  async function insertSelectedFigure(selected) {
+    if (!selected?.width || figureBusy) return;
     setFigureBusy(true);
-    setFigureError('');
     try {
       // Render the selected page at 2x for a sharp crop, including pages that
       // PDF.js has not drawn at full resolution after a zoom.
@@ -945,7 +1088,10 @@ const PdfViewer = forwardRef(function PdfViewer(
       setFigureSelection(null);
       setFigureMode(false);
     } catch (error) {
-      setFigureError(error.response?.data?.error || error.message || 'Could not add the figure. Try again.');
+      setFigureSelection(null);
+      onNotify?.(error.response?.status === 404
+        ? 'Image upload is unavailable. Restart ReadXiv and try again.'
+        : error.response?.data?.error || 'Could not add the figure. Try again.', 'error');
     } finally { setFigureBusy(false); }
   }
 
@@ -1010,10 +1156,10 @@ const PdfViewer = forwardRef(function PdfViewer(
     },
     copyPageToClipboard,
     togglePageBookmark,
+    startTextCursor,
     toggleFigureMode: () => {
       setFigureMode((value) => !value);
       setFigureSelection(null);
-      setFigureError('');
       setPendingHighlight(null);
       setActiveHighlight(null);
       setHighlightMode(false);
@@ -1132,16 +1278,17 @@ const PdfViewer = forwardRef(function PdfViewer(
           </button>
         </div>
       )}
-      {highlightMode && !pendingHighlight && (
-        <div className="readxiv-pdfjs-highlight-hint">Select text to highlight</div>
-      )}
-      {figureMode && (
-        <div className="reader-figure-controls" role="region" aria-label="Figure selection">
-          <span>{figureBusy ? 'Adding figure…' : 'Drag a rectangle around a figure.'}</span>
-          {figureSelection?.width > 0 && !figureDragRef.current && <button type="button" disabled={figureBusy} onClick={insertSelectedFigure}>Add figure to notes</button>}
-          <button type="button" disabled={figureBusy} onClick={() => { setFigureMode(false); setFigureSelection(null); figureDragRef.current = null; }}>Cancel</button>
-          {figureError && <span role="alert">{figureError}</span>}
+      {textCursor && (
+        <div className="reader-figure-controls" role="region" aria-label="Keyboard highlighting">
+          <span>
+            {textCursor.selecting
+              ? 'Selecting: h j k l grow it, v drops the start, Enter highlights, Esc stops'
+              : 'h j k l move, v starts selecting, Esc stops'}
+          </span>
         </div>
+      )}
+      {highlightMode && !pendingHighlight && !textCursor && (
+        <div className="readxiv-pdfjs-highlight-hint">Select text to highlight</div>
       )}
       {pendingHighlight && (
         <div
@@ -1153,7 +1300,15 @@ const PdfViewer = forwardRef(function PdfViewer(
           <textarea
             value={pendingHighlight.note}
             onChange={(event) => setPendingHighlight((prev) => ({ ...prev, note: event.target.value }))}
-            placeholder="Annotation note"
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+                event.preventDefault();
+                savePendingHighlight();
+              }
+            }}
+            // A keyboard highlight (v … Enter) lands here, so the hands never leave the keys.
+            autoFocus={Boolean(pendingHighlight.fromKeyboard)}
+            placeholder="Annotation note (Ctrl+Enter saves)"
             className="readxiv-pdfjs-highlight-note"
             rows={2}
           />
@@ -1168,11 +1323,8 @@ const PdfViewer = forwardRef(function PdfViewer(
                 aria-label={`${color} highlight`}
               />
             ))}
-            <button type="button" onClick={() => savePendingHighlight()} className="readxiv-pdfjs-highlight-button">
+            <button type="button" onClick={() => savePendingHighlight()} className="readxiv-pdfjs-highlight-button" title="Save the highlight and add it to your notes (Ctrl+Enter)">
               Save
-            </button>
-            <button type="button" onClick={() => savePendingHighlight({ insertQuote: true })} className="readxiv-pdfjs-highlight-button">
-              Quote
             </button>
             <button
               type="button"

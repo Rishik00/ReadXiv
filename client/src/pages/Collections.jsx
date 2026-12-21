@@ -247,6 +247,15 @@ export default function Collections({ onOpenCollection, onAddToCollection, addTo
         </ModalFooter>
       </Modal>
 
+      {/* The keys every card shares, said once above the grid instead of on each card. */}
+      {!loading && collections.length > 0 && (
+        <div className="collections-keys mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-very-small text-text-muted" aria-label="Keys for the selected collection">
+          <span><kbd className="rx-kbd">Enter</kbd> open</span>
+          <span><kbd className="rx-kbd">A</kbd> add papers</span>
+          <span><kbd className="rx-kbd">E</kbd> edit</span>
+        </div>
+      )}
+
       {/* Collection cards. The card body opens the collection; the Edit button opens the Edit dialog. */}
       <section className="grid gap-3 sm:grid-cols-2">
         {loading ? (
@@ -272,7 +281,7 @@ export default function Collections({ onOpenCollection, onAddToCollection, addTo
                 </div>
                 {collection.description && <p className="mt-2 text-small text-text-muted">{collection.description}</p>}
                 <div className="mt-5 font-code text-very-small text-text-muted">
-                  {collection.paper_count} {Number(collection.paper_count) === 1 ? 'paper' : 'papers'} · Enter to open · A to add · E to edit
+                  {collection.paper_count} {Number(collection.paper_count) === 1 ? 'paper' : 'papers'}
                   {Number(collection.hidden_in_library) ? ' · Hidden in Library' : ''}
                 </div>
               </button>

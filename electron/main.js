@@ -1,8 +1,8 @@
-const { app, BrowserWindow, dialog, ipcMain, Notification, screen, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, screen, shell } = require('electron');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 
 let serverProcess = null;
 let mainWindow = null;
@@ -81,7 +81,9 @@ function startServer() {
   // Packaged builds run the server on Electron's bundled Node so users don't need Node installed.
   const nodeBinary = app.isPackaged ? process.execPath : 'node';
   const nodeEnv = app.isPackaged ? { ELECTRON_RUN_AS_NODE: '1' } : {};
-  serverProcess = spawn(nodeBinary, [serverPath], {
+  // Reload backend routes during development, just as Vite reloads the client.
+  const serverArgs = isDev ? ['--watch', serverPath] : [serverPath];
+  serverProcess = spawn(nodeBinary, serverArgs, {
     cwd: path.join(appRoot, 'server'),
     env: { ...process.env, ...nodeEnv, PORT: String(SERVER_PORT) },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -207,20 +209,6 @@ function createWindow() {
   mainWindow.on('closed', () => { mainWindow = null; });
 }
 
-ipcMain.on('notification-show', (_, { title, body, data }) => {
-  if (Notification.isSupported()) {
-    const notification = new Notification({ title, body });
-    notification.on('click', () => {
-      if (!mainWindow || mainWindow.isDestroyed()) return;
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show();
-      mainWindow.focus();
-      mainWindow.webContents.send('notification-activated', data || {});
-    });
-    notification.show();
-  }
-});
-
 ipcMain.on('window-minimize', () => {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.minimize();
 });
@@ -259,7 +247,13 @@ app.whenReady().then(async () => {
 
 app.on('window-all-closed', () => {
   if (serverProcess) {
-    serverProcess.kill();
+    // Node watch mode owns a server child; stop the whole tree on Windows so
+    // closing Electron cannot leave an old backend holding the API port.
+    if (isDev && process.platform === 'win32' && serverProcess.pid) {
+      spawnSync('taskkill', ['/PID', String(serverProcess.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    } else {
+      serverProcess.kill();
+    }
     serverProcess = null;
   }
   app.quit();

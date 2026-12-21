@@ -4,7 +4,6 @@ contextBridge.exposeInMainWorld('electron', {
   apiUrl: `http://127.0.0.1:${process.env.READXIV_SERVER_PORT || '7474'}`,
   isElectron: true,
   openExternal: (url) => ipcRenderer.send('open-external-browser', url),
-  showNotification: (title, body, data = {}) => ipcRenderer.send('notification-show', { title, body, data }),
   windowControls: {
     minimize: () => ipcRenderer.send('window-minimize'),
     toggleMaximize: () => ipcRenderer.send('window-toggle-maximize'),
@@ -17,11 +16,6 @@ contextBridge.exposeInMainWorld('electron', {
     const handler = () => callback();
     ipcRenderer.on('shortcut-f11', handler);
     return () => ipcRenderer.removeListener('shortcut-f11', handler);
-  },
-  onNotificationActivated: (callback) => {
-    const handler = (_, data) => callback(data);
-    ipcRenderer.on('notification-activated', handler);
-    return () => ipcRenderer.removeListener('notification-activated', handler);
   },
   // Before the window closes, main asks the page to send unsaved notes; we answer when that's done.
   onFlushBeforeClose: (callback) => {

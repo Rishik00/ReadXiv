@@ -59,8 +59,7 @@ The main input field supports multiple input types:
   1. Immediately returns paper metadata
   2. Starts background PDF download
   3. Polls every 2.5 seconds for PDF status
-  4. Shows notification when PDF is ready (Electron only)
-  5. Times out after ~5 minutes (120 attempts)
+  4. Times out after ~5 minutes (120 attempts)
 
 #### 5. **Help Panels**
 - **`/howto`**: Shows supported input formats and usage

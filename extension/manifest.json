@@ -4,8 +4,7 @@
   "description": "Send the arXiv paper in your current tab to your local ReadXiv library.",
   "version": "0.1.0",
   "permissions": [
-    "activeTab",
-    "notifications"
+    "activeTab"
   ],
   "host_permissions": [
     "http://localhost:7474/*",

@@ -252,7 +252,9 @@ export default function Home({
     setResultIndex(0)
   }, [])
 
+  // Find / Add from the desk or numbers: scroll back up to the bar first, since it no longer follows you.
   const enterMode = useCallback((next) => {
+    if (scrollRef.current?.scrollTop > 0) scrollRef.current.scrollTo({ top: 0, behavior: 'smooth' })
     setMode(next)
     setIsFocused(true)
     requestAnimationFrame(() => (next === 'add' ? areaRef.current : inputRef.current)?.focus())
@@ -268,7 +270,8 @@ export default function Home({
     setIsFocused(false)
   }
 
-  const handleArxivAdd = async (query) => {
+  // Adding a paper keeps you on Home (Enter); pass { open: true } to go straight to the Reader (Ctrl+Enter).
+  const handleArxivAdd = async (query, { open = false } = {}) => {
     const startedAt = startTimer()
     setLoading(true)
     setError(null)
@@ -288,7 +291,6 @@ export default function Home({
         paperId: response.data?.id,
         paperTitle: response.data?.title,
       })
-      window.electron?.showNotification?.('ReadXiv', 'Paper added')
 
       if (response.data?.loadingInBackground && response.data?.id) {
         const paperId = response.data.id
@@ -304,7 +306,6 @@ export default function Home({
           try {
             const res = await axios.get(`/api/papers/${paperId}`)
             if (res.data?.status === 'queued') {
-              window.electron?.showNotification?.('ReadXiv', 'PDF ready')
               clearInterval(pollInterval)
               pollingRef.current = null
             } else if (res.data?.status === 'error') {
@@ -317,8 +318,8 @@ export default function Home({
       }
 
       clearBar()
-      if (collectionContext?.id) addToast?.(`Added to ${collectionContext.name}`, 'success')
-      else openPaper?.(response.data)
+      if (open) openPaper?.(response.data)
+      else addToast?.(collectionContext?.id ? `Added to ${collectionContext.name}` : 'Added to your library', 'success')
     } catch (err) {
       setError(err.response?.data?.error || 'Failed to add paper')
       captureAppError(err, {
@@ -332,7 +333,7 @@ export default function Home({
     }
   }
 
-  const handleExternalPdfImport = async (query) => {
+  const handleExternalPdfImport = async (query, { open = false } = {}) => {
     const startedAt = startTimer()
     setLoading(true)
     setError(null)
@@ -351,14 +352,13 @@ export default function Home({
         paperId: response.data?.id,
         paperTitle: response.data?.title,
       })
-      window.electron?.showNotification?.('ReadXiv', response.data?.alreadyExists ? 'Paper already in library' : 'Paper added')
       clearBar()
       if (response.data?.readerSupported === false) {
         addToast?.('OpenReview papers are not supported in Reader yet. Find it in Library and press B to open it in your browser.', 'info')
         return
       }
-      if (collectionContext?.id) addToast?.(`Added to ${collectionContext.name}`, 'success')
-      else openPaper?.(response.data)
+      if (open) openPaper?.(response.data)
+      else addToast?.(response.data?.alreadyExists ? 'Already in your library' : collectionContext?.id ? `Added to ${collectionContext.name}` : 'Added to your library', 'success')
     } catch (err) {
       setError(err.response?.data?.error || 'Failed to import PDF')
       captureAppError(err, {
@@ -542,7 +542,7 @@ export default function Home({
   }, [addToast])
 
   // One key per destination. These replace the old slash commands.
-  // Keyed commands come from lib/keymap.js; Backup and Settings are rare, so they're only typed in Find.
+  // Keyed commands come from lib/keymap.js; Backup is rare, so it's only typed in Find.
   const commands = useMemo(() => [
     { binding: ['global', 'library'], label: 'Library', run: () => onSearchQuery?.('') },
     { binding: ['home', 'add'], label: 'Add', run: () => enterMode('add') },
@@ -550,7 +550,7 @@ export default function Home({
     { binding: ['home', 'collections'], label: 'Collections', run: () => setPage('collections') },
     { binding: ['home', 'help'], label: 'Help', run: () => setPage('help') },
     { label: 'Backup', run: runBackup },
-    { label: 'Settings', run: () => setPage('settings') },
+    { binding: ['home', 'settings'], label: 'Settings', run: () => setPage('settings') },
   ].map((command) => ({ ...command, key: command.binding ? keyLabel(...command.binding).toUpperCase() : null })), [enterMode, onSearchQuery, runBackup, setPage])
 
   const runCommand = useCallback((command) => {
@@ -617,7 +617,8 @@ export default function Home({
   const parsedAdd = useMemo(() => (mode === 'add' ? parseAddInput(addText) : []), [addText, mode])
   const addable = parsedAdd.filter((item) => item.kind === 'arxiv' || item.kind === 'link')
 
-  const submitAdd = async () => {
+  // Enter adds and stays on Home; Ctrl+Enter adds and opens the Reader (one paper only: a batch never opens).
+  const submitAdd = async ({ open = false } = {}) => {
     const inputs = addable.map((item) => item.token)
     if (!inputs.length) {
       setError(addText.trim() ? 'Nothing to add. Paste arXiv IDs, arXiv links, or HTTPS PDF links.' : null)
@@ -626,11 +627,11 @@ export default function Home({
     clearBar()
     areaRef.current?.blur()
     if (inputs.length > 1) await handleBulkUrlImport(inputs)
-    else if (isArxivInput(inputs[0])) await handleArxivAdd(inputs[0])
-    else await handleExternalPdfImport(inputs[0])
+    else if (isArxivInput(inputs[0])) await handleArxivAdd(inputs[0], { open })
+    else await handleExternalPdfImport(inputs[0], { open })
   }
 
-  const actOnRow = async (row) => {
+  const actOnRow = async (row, { open = false } = {}) => {
     if (!row) return
     const q = query.trim()
     if (row.kind === 'complete') {
@@ -650,8 +651,8 @@ export default function Home({
     } else if (row.kind === 'add') {
       clearBar()
       inputRef.current?.blur()
-      if (isArxivInput(q)) await handleArxivAdd(q)
-      else await handleExternalPdfImport(q)
+      if (isArxivInput(q)) await handleArxivAdd(q, { open })
+      else await handleExternalPdfImport(q, { open })
     }
   }
 
@@ -664,7 +665,7 @@ export default function Home({
       setResultIndex((index) => Math.max(index - 1, 0))
     } else if (event.key === 'Enter') {
       event.preventDefault()
-      actOnRow(findRows[resultIndex])
+      actOnRow(findRows[resultIndex], { open: event.ctrlKey || event.metaKey })
     } else if (isKey(event, 'home', 'complete') && querySuggestions.length) {
       event.preventDefault()
       const highlighted = findRows[resultIndex]
@@ -685,7 +686,7 @@ export default function Home({
   const onAddKeyDown = (event) => {
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
-      submitAdd()
+      submitAdd({ open: event.ctrlKey || event.metaKey })
     } else if (event.key === 'Tab' && !event.shiftKey) {
       event.preventDefault()
       setQuery(splitImportInputs(addText)[0] || '')
@@ -713,26 +714,18 @@ export default function Home({
   const barFilled = mode === 'find' ? Boolean(query.trim()) : Boolean(addText.trim())
   const barActive = isFocused || barFilled
 
-  /* ---------- scenes: greeting, then the desk; the bar docks as you leave the greeting ---------- */
+  /* ---------- scenes: greeting, then the desk; the bar stays under the greeting ---------- */
 
+  // The bar lives outside the scroller (so its results can overflow), but it is pinned to the slot
+  // under the greeting and scrolls away with it. It never docks at the top of the desk.
   useLayoutEffect(() => {
     const scroller = scrollRef.current
     const shell = shellRef.current
     if (!scroller || !shell) return undefined
-    let docked = null
-    let glideTimer
     const sync = () => {
-      const next = scroller.scrollTop > scroller.clientHeight * 0.3
-      if (docked !== null && next !== docked) {
-        shell.classList.add('is-gliding')
-        clearTimeout(glideTimer)
-        glideTimer = setTimeout(() => shell.classList.remove('is-gliding'), 560)
-      }
-      docked = next
-      shell.classList.toggle('is-docked', docked)
       setScene(Math.round(scroller.scrollTop / Math.max(1, scroller.clientHeight)))
       const slotTop = (slotRef.current?.getBoundingClientRect().top || 0) - shell.getBoundingClientRect().top
-      if (dockRef.current) dockRef.current.style.top = `${docked ? 16 : slotTop}px`
+      if (dockRef.current) dockRef.current.style.top = `${slotTop}px`
     }
     const observer = new ResizeObserver(sync)
     observer.observe(shell)
@@ -742,7 +735,6 @@ export default function Home({
     return () => {
       observer.disconnect()
       scroller.removeEventListener('scroll', sync)
-      clearTimeout(glideTimer)
     }
   }, [])
 
@@ -908,7 +900,7 @@ export default function Home({
           )}
           {barActive && (
             <span className="home-bar-hint home-hint">
-              {mode === 'find' ? <><kbd>Tab</kbd> {querySuggestions.length ? 'complete' : 'add'}</> : <><kbd>⏎</kbd> add all <kbd>Tab</kbd> find</>}
+              {mode === 'find' ? <><kbd>Tab</kbd> {querySuggestions.length ? 'complete' : 'add'}</> : <><kbd>⏎</kbd> add <kbd>Ctrl ⏎</kbd> add &amp; read <kbd>Tab</kbd> find</>}
             </span>
           )}
         </div>
